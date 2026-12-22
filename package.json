@@ -1,0 +1,1 @@
+{"description":"HeavenzFire Legion: cloud agent swarms connected to offline ZDH. Cloud staging prototype, zero dependencies.","engines":{"node":">=20"},"name":"heavenzfire-legion","private":true,"scripts":{"bench":"node src/bench.mjs 1000 4 1","demo":"node demo.mjs","manifest":"node deploy/make-manifest.mjs","test":"node --test test/*.test.mjs"},"type":"module","version":"0.1.0"}

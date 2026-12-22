@@ -1,0 +1,184 @@
+{
+  "version": 1,
+  "algorithm": "sha256",
+  "count": 35,
+  "totalBytes": 244388,
+  "entries": [
+    {
+      "path": "AUDIT-HISTORIES.md",
+      "bytes": 7131,
+      "sha256": "e03a9301a501ea9c2676375005f3f87bb46ebae8a373bb1ccd18460ee6b6caff"
+    },
+    {
+      "path": "MONEYTRACK.md",
+      "bytes": 10273,
+      "sha256": "333a8c36f4c294efa6ece50a13a82d3041c2f556c5a98a85bfd88ed5ae5b47b6"
+    },
+    {
+      "path": "PEACEKEEPER.md",
+      "bytes": 6947,
+      "sha256": "15fb164f7254ba04b4b8de413c30da32740250974c60f3c95ae0d1aefcc511ce"
+    },
+    {
+      "path": "README.md",
+      "bytes": 8446,
+      "sha256": "891092aab85454827930bba5cb6b6fddf37bd0668a815fc91937da1c08fb70b2"
+    },
+    {
+      "path": "data/usaspending-snapshot-fy2025-20261221.json",
+      "bytes": 35517,
+      "sha256": "24114c716f2c9e46f841cb75ad92a2ac61eaeb027d2d95a4d3af0581998566f7"
+    },
+    {
+      "path": "demo.mjs",
+      "bytes": 3779,
+      "sha256": "bea18df629c6523d35111c87b352c02bfa7cad3a7b6088bc5243597e4338f4dc"
+    },
+    {
+      "path": "deploy/DEPLOY-NOTES.md",
+      "bytes": 7808,
+      "sha256": "03c07811858771a9af08365c71777d4b286aff3faab1e8351b747ed7da60d2d0"
+    },
+    {
+      "path": "deploy/make-manifest.mjs",
+      "bytes": 1134,
+      "sha256": "4733438ec4ded91c50504ccec26f93c26fd5b680cea77f4d19a0748d2ed24647"
+    },
+    {
+      "path": "package.json",
+      "bytes": 382,
+      "sha256": "dfb9a731aa3b8baa30a4b8d32ccef94d14cdc282af9551f307f5f3616da5765b"
+    },
+    {
+      "path": "src/approval.mjs",
+      "bytes": 3778,
+      "sha256": "f82ecccfa3530f560c5b9aebf27f85ad6bed90ab7ffbbb22b314803d68ead9a1"
+    },
+    {
+      "path": "src/bench.mjs",
+      "bytes": 6028,
+      "sha256": "7a07528835df997d9e865bf74647740c5e1f2c4d57132cf04254d90ca507b0b2"
+    },
+    {
+      "path": "src/contract.mjs",
+      "bytes": 4022,
+      "sha256": "5deff3b6284b0d089996df5ab1bf7708f8efb90d543998c2b1363b0216f72cb2"
+    },
+    {
+      "path": "src/dag.mjs",
+      "bytes": 3463,
+      "sha256": "5c45a387cfc0f7903498646b30e421946af4ed6df42f3f5d4bf8fc97b6a6d7c2"
+    },
+    {
+      "path": "src/deploy-manifest.mjs",
+      "bytes": 7810,
+      "sha256": "bde170f702bd92984f300daf9a86a3e0ea6ca727b51e71f03934fa58053cfbf7"
+    },
+    {
+      "path": "src/durable.mjs",
+      "bytes": 3453,
+      "sha256": "35fc9183b9cb534f23325025b747366180a733e7ace6db475ed892d7c6f0549f"
+    },
+    {
+      "path": "src/governor.mjs",
+      "bytes": 4671,
+      "sha256": "45cb96befda423cc3da1fbc2fe18576749abd2f654656f7dbb6075ba27881479"
+    },
+    {
+      "path": "src/http-api.mjs",
+      "bytes": 11761,
+      "sha256": "3ce936df9edae007dff4627443eeb8c702d1d1a08fc56224eb1ac34fc1fec279"
+    },
+    {
+      "path": "src/index.mjs",
+      "bytes": 1330,
+      "sha256": "550e075db5aaf0f5447005adb8fa169d3a1af46ed01083c78d74319df892084e"
+    },
+    {
+      "path": "src/lease.mjs",
+      "bytes": 2541,
+      "sha256": "39c1a275a8db44bf0ab387fd44f5fb214ec46460a4744e3a75058ec0945920f1"
+    },
+    {
+      "path": "src/ledger.mjs",
+      "bytes": 2322,
+      "sha256": "1d41e75459c8b690046d7ce915c7293ad8665cacc9f178b47955b4b5c526340c"
+    },
+    {
+      "path": "src/legion.mjs",
+      "bytes": 7272,
+      "sha256": "c773f4b76a843387be6476009bd98c7836bd3fecd23d3569c42649b26d3f5a8a"
+    },
+    {
+      "path": "src/moneytrack.mjs",
+      "bytes": 20158,
+      "sha256": "9a1980ef24c758bd5090a4efe995c558552fc56e8ce7d2d76c5598b91985d0e8"
+    },
+    {
+      "path": "src/outbox.mjs",
+      "bytes": 6582,
+      "sha256": "4d0d397450e435b53d9de7435676340ca7ab28ec9e00a769e76c20a1b4b92d35"
+    },
+    {
+      "path": "src/peacekeeper.mjs",
+      "bytes": 11237,
+      "sha256": "ad5db8735e1e58fcef0716f560646c9388debedc867960b3713155616f38331a"
+    },
+    {
+      "path": "src/registry.mjs",
+      "bytes": 2982,
+      "sha256": "e9af5305ee635cf830459bd5024ea9181c158147fd2bab15649c0d70af21e1dd"
+    },
+    {
+      "path": "src/relay.mjs",
+      "bytes": 2380,
+      "sha256": "142caf113411a2a3913376aad25366a283c0782fc91f230f621b11082c0f2830"
+    },
+    {
+      "path": "test/durable.test.mjs",
+      "bytes": 3821,
+      "sha256": "51113622150bc5c923fd0a41262b368207bcb9a6a842766acbb961bf137af871"
+    },
+    {
+      "path": "test/http-api.test.mjs",
+      "bytes": 8886,
+      "sha256": "c23d05a5dd6e7b3378051e21625897b545722568b6fae8272c7e46ac3c528441"
+    },
+    {
+      "path": "test/lane1.test.mjs",
+      "bytes": 5551,
+      "sha256": "e807f0a60ae629eb5e329ca9aedd074b85b228c58c7c52c70bcbce0f173d4f3e"
+    },
+    {
+      "path": "test/lane2.test.mjs",
+      "bytes": 6140,
+      "sha256": "9226cb9b6a1a853d600e0aa30a1be0da76dafa45631971edc99481303ae88dcc"
+    },
+    {
+      "path": "test/lane3.test.mjs",
+      "bytes": 6229,
+      "sha256": "29e2059dbc5fcbf49b290fcdba6dddc5059d007fe4596159fa449f35e4c2edd9"
+    },
+    {
+      "path": "test/lane4.test.mjs",
+      "bytes": 8897,
+      "sha256": "fb3475b21355ea1a21643945571c0aec4695b909933c12ca13f56fc6a3d04190"
+    },
+    {
+      "path": "test/legion.test.mjs",
+      "bytes": 3153,
+      "sha256": "e5a467c4b1c7ab9adac4d666dd792cec573b953d9f3ace2c84f6cdfaa81d9987"
+    },
+    {
+      "path": "test/moneytrack.test.mjs",
+      "bytes": 12920,
+      "sha256": "a4352d2dbb136145f0be3c014fa7067be0593068fb9ffc23cbead46d355ac8ea"
+    },
+    {
+      "path": "test/peacekeeper.test.mjs",
+      "bytes": 5584,
+      "sha256": "1b42dd7bf91d7ddfb1f43ab631a9a4c65a9eb54d68d5b4828f53434378cec4bb"
+    }
+  ],
+  "manifestSha256": "73c75292462c5a4c8e4ab7df6990b384e08e75f4eb24c082a2af9364679e432a"
+}
