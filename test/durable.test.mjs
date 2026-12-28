@@ -71,12 +71,24 @@ test("queued outbox work survives restart and delivers exactly once", async () =
   assert.equal(s.outbox.enqueue({ id: "a", payload: { n: 999 } }).status, "conflict");
 });
 
-test("torn final append (crash mid-write) is ignored, prior state intact", () => {
+test("torn final append is repaired before the next append", () => {
   const dir = freshDir();
   let s = openDurableState(dir);
   s.ledger.append({ type: "ok", data: 1 });
   appendFileSync(s.files.ledgerFile, '{"seq":1,"type":"tor'); // torn write, no newline
   s = openDurableState(dir);
   assert.equal(s.ledger.entries().length, 1);
+  s.ledger.append({ type: "ok", data: 2 });
+  s = openDurableState(dir);
+  assert.equal(s.ledger.entries().length, 2);
   assert.equal(s.ledger.verify().ok, true);
 });
+
+test("complete malformed JSONL record refuses to open", () => {
+  const dir = freshDir();
+  const s = openDurableState(dir);
+  s.ledger.append({ type: "ok", data: 1 });
+  appendFileSync(s.files.ledgerFile, '{"broken":true}\n');
+  assert.throws(() => openDurableState(dir), /corrupt JSONL/);
+});
+

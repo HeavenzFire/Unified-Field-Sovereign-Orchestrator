@@ -3,7 +3,7 @@
 // so a crash can lose at most the operation that never reported success.
 // A torn final line (crash mid-append) is ignored on load; corruption
 // anywhere else, or a ledger that fails hash verify, refuses to open.
-import { appendFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, closeSync } from "node:fs";
+import { appendFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, closeSync, ftruncateSync, writeSync } from "node:fs";
 import path from "node:path";
 import { createLedger, verifyLedger } from "./ledger.mjs";
 import { createApprovalStore } from "./approval.mjs";
@@ -17,6 +17,35 @@ export function appendJsonlSync(file, record) {
   } finally { closeSync(fd); }
 }
 
+// Recover an interrupted final append before the file is used again.
+// Without this repair, the next append would be concatenated to the torn
+// bytes and turn an otherwise recoverable crash into permanent corruption.
+export function repairJsonlTail(file) {
+  if (!existsSync(file)) return { repaired: false, reason: "missing" };
+  const bytes = readFileSync(file);
+  if (!bytes.length || bytes[bytes.length - 1] === 0x0a)
+    return { repaired: false, reason: "terminated" };
+
+  const lastNewline = bytes.lastIndexOf(0x0a);
+  const tail = bytes.subarray(lastNewline + 1).toString("utf8").trim();
+  let validRecord = false;
+  try { JSON.parse(tail); validRecord = true; } catch { /* interrupted record */ }
+
+  const fd = openSync(file, "r+");
+  try {
+    if (validRecord) {
+      // Preserve a complete final JSON record and delimit the next append.
+      writeSync(fd, Buffer.from("\n"), 0, 1, bytes.length);
+    } else {
+      // Discard only the unterminated final fragment; prior records survive.
+      ftruncateSync(fd, lastNewline + 1);
+    }
+    fsyncSync(fd);
+  } finally { closeSync(fd); }
+
+  return { repaired: true, action: validRecord ? "terminated" : "truncated" };
+}
+
 export function readJsonl(file) {
   if (!existsSync(file)) return [];
   const lines = readFileSync(file, "utf8").split("\n");
@@ -26,9 +55,9 @@ export function readJsonl(file) {
     if (!line) continue;
     try { out.push(JSON.parse(line)); }
     catch {
-      const rest = lines.slice(i + 1).join("").trim();
-      if (rest) throw new Error(`corrupt JSONL at ${file}:${i + 1} (not the final line)`);
-      break; // torn final append from a crash: that op never reported success
+      // Complete malformed lines are corruption, even when they are last.
+      // Unterminated crash fragments are handled by repairJsonlTail first.
+      throw new Error(`corrupt JSONL at ${file}:${i + 1}`);
     }
   }
   return out;
@@ -55,6 +84,10 @@ export function openDurableState(dir, { now } = {}) {
   const ledgerFile = path.join(dir, "ledger.jsonl");
   const approvalsFile = path.join(dir, "approvals.jsonl");
   const outboxFile = path.join(dir, "outbox.json");
+
+  // Repair only an unterminated final record before any subsequent append.
+  repairJsonlTail(ledgerFile);
+  repairJsonlTail(approvalsFile);
 
   const ledgerEntries = readJsonl(ledgerFile);
   const check = verifyLedger(ledgerEntries);
