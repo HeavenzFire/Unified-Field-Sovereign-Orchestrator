@@ -28,8 +28,8 @@ test('TinyFish is not called unless explicitly enabled', async () => {
 
 test('explicit TinyFish opt-in cross-checks sequentially', async () => {
   const calls = [];
-  const tinyfish = { callTool: async (name) => { calls.push(name); return name === 'search' ? { results: [{ url: 'https://example.org/c' }] } : { pages: [{ url: 'https://example.org/c', text: 'tinyfish source' }] }; } };
-  const r = createBrowseRouter({ ownMcp: own, tinyfish, muse, allowTinyFish: true });
+  const tinyfishAccounts = ['tf-account-a', 'tf-account-b'].map((id) => ({ id, enabled: true, callTool: async (name) => { calls.push(name); return name === 'search' ? { results: [{ url: 'https://example.org/c' }] } : { pages: [{ url: 'https://example.org/c', text: 'tinyfish source' }] }; } }));
+  const r = createBrowseRouter({ ownMcp: own, tinyfishAccounts, tinyfishSessionKey: 'test-session', muse, allowTinyFish: true });
   const out = await r.run({ query: 'test' });
   assert.deepEqual(calls, ['search', 'fetch_content']);
   assert.deepEqual(out.receipt.providers, ['ownMCP', 'TinyFish']);\n  assert.ok(['tf-account-a', 'tf-account-b'].includes(out.receipt.tinyfishAccountId));\n  assert.equal(out.receipt.tinyfishAccountReceipts.length, 2);
