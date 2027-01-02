@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  createMeshForge, createJsonlSink, verifyReceipt, verifyReceiptChain, compareResourceSamples,
+  createMeshForge, createJsonlSink, verifyReceipt, verifyReceiptChain, compareResourceSamples, createStdioMcpTool, sha256,
 } from '../src/meshforge-runtime.mjs';
 
 const capacity = () => ({ freeRamMb: 4096, workerSlots: 1, reserveRamMb: 256, otherSessionActive: false });
@@ -246,4 +246,52 @@ test('lease admission rejects ref aliases, dot segments and non-string paths', a
     assert.equal(result.allowed, false);
     assert.equal(verifyReceipt(result.receipt), true);
   }
+});
+
+
+test('MeshForge launches a real MCP stdio server only for admitted calls and tears it down', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'meshforge-mcp-stdio-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const serverPath = new URL('../src/sovereign-search-mcp.mjs', import.meta.url);
+  const serverSource = await readFile(serverPath, 'utf8');
+  const adapter = createStdioMcpTool({
+    command: process.execPath,
+    args: [serverPath.pathname, '--data-dir', dir],
+    cwd: process.cwd(),
+    serverCodeHash: sha256(serverSource),
+    timeoutMs: 5000,
+  });
+  const { mesh } = await setup();
+  await mesh.registerTool({
+    name: 'mcp.ingest_text', capability: 'read', requiredMemoryMb: 64,
+    implementationHash: adapter.implementationHash, handler: adapter.handler('ingest_text'),
+  }, 'mcp-ingest-register');
+  await mesh.registerTool({
+    name: 'mcp.search_documents', capability: 'read', requiredMemoryMb: 64,
+    implementationHash: adapter.implementationHash, handler: adapter.handler('search_documents'),
+  }, 'mcp-search-register');
+  await mesh.registerTool({
+    name: 'mcp.verify_store', capability: 'read', requiredMemoryMb: 64,
+    implementationHash: adapter.implementationHash, handler: adapter.handler('verify_store'),
+  }, 'mcp-verify-register');
+  const base = { accountId: 'gpt-A', branch: 'feat/meshforge-swarm-receipts-idle-gating', leaseId: 'lease-A' };
+  const ingest = await mesh.runTask({ ...base, requestId: 'mcp-live-ingest', toolName: 'mcp.ingest_text',
+    input: { title: 'MeshForge receipt', text: 'A real MCP stdio invocation through MeshForge.' } });
+  assert.equal(ingest.ok, true);
+  const document = JSON.parse(ingest.output.content[0].text);
+  assert.match(document.id, /^[a-f0-9]{64}$/);
+  assert.equal(ingest.receipts[1].implementationHash, adapter.implementationHash);
+  assert.equal(adapter.activeProcesses, 0);
+  const search = await mesh.runTask({ ...base, requestId: 'mcp-live-search', toolName: 'mcp.search_documents',
+    input: { query: 'MCP stdio invocation' } });
+  assert.equal(search.ok, true);
+  assert.equal(JSON.parse(search.output.content[0].text).results[0].id, document.id);
+  assert.equal(adapter.activeProcesses, 0);
+  const verify = await mesh.runTask({ ...base, requestId: 'mcp-live-verify', toolName: 'mcp.verify_store', input: {} });
+  assert.equal(verify.ok, true);
+  assert.equal(JSON.parse(verify.output.content[0].text).ok, true);
+  assert.equal(adapter.activeProcesses, 0);
+  assert.equal(mesh.idleState().idle, true);
+  assert.equal(mesh.activeInstances, 0);
+  assert.equal(mesh.verify().ok, true);
 });
