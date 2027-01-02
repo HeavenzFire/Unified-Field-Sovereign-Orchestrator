@@ -54,13 +54,16 @@ export function createJsonlSink(path) {
     return queue;
   };
 }
-const normalizePaths = (paths) => [...new Set((paths ?? []).map((p) => String(p).replaceAll('\\', '/').replace(/^\.\//, '')))].sort();
+const normalizePaths = (paths) => [...new Set(paths.map((p) => p.replaceAll('\\', '/').replace(/^\.\//, '')))].sort();
+const safeBranch = (branch) => typeof branch === 'string' && branch.length <= 200 &&
+  /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(branch) && branch !== 'main' && branch !== 'refs/heads/main' &&
+  !branch.includes('..') && !branch.includes('//') && !branch.endsWith('/') && !branch.endsWith('.') && !branch.includes('@{');
 const overlaps = (a, b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
 
 export function createMeshForge({ capacityProvider, projectBudget = Infinity, receiptSink = async () => {} } = {}) {
   if (typeof capacityProvider !== 'function') throw new TypeError('capacityProvider required');
   if (!(projectBudget > 0)) throw new TypeError('projectBudget must be positive');
-  const accounts = new Map(), tools = new Map(), leases = new Map(), receipts = [], requests = new Map();
+  const accounts = new Map(), tools = new Map(), leases = new Map(), receipts = [], requests = new Map(), inFlight = new Map();
   let budgetUsed = 0, activeInstances = 0, activeMemoryMb = 0, emitQueue = Promise.resolve();
 
   function topology() {
@@ -103,7 +106,8 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
     accountTopology: topology,
     async registerAccount({ id, capabilities = [] }, requestId = randomUUID()) {
       const started = new Date().toISOString(), timer = performance.now();
-      const validCapabilities = typeof id === 'string' && id.trim().length > 0 && Array.isArray(capabilities) && capabilities.every((x) => typeof x === 'string' && x.length > 0);
+      const validCapabilities = typeof id === 'string' && id.length > 0 && id === id.trim() && Array.isArray(capabilities) &&
+        capabilities.every((x) => typeof x === 'string' && x.length > 0 && x === x.trim());
       const view = { id: id ?? null, capabilities: validCapabilities ? [...new Set(capabilities)].sort() : [] };
       if (!id || accounts.has(id) || !validCapabilities) {
         const reason = 'principal id missing, duplicate, or invalid capabilities';
@@ -122,8 +126,8 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
       const started = new Date().toISOString(), timer = performance.now();
       const codeHash = implementationHash ?? (typeof handler === 'function' ? sha256(handler.toString()) : null);
       const declaration = { name: name ?? null, capability: capability ?? null, requiredMemoryMb, implementationHash: codeHash };
-      const invalid = typeof name !== 'string' || !name.trim() || tools.has(name) || typeof handler !== 'function' ||
-        typeof capability !== 'string' || !capability || !Number.isFinite(requiredMemoryMb) || requiredMemoryMb < 0 || !/^[a-f0-9]{64}$/.test(codeHash ?? '');
+      const invalid = typeof name !== 'string' || !name.trim() || name !== name.trim() || tools.has(name) || typeof handler !== 'function' ||
+        typeof capability !== 'string' || !capability || capability !== capability.trim() || !Number.isFinite(requiredMemoryMb) || requiredMemoryMb < 0 || !/^[a-f0-9]{64}$/.test(codeHash ?? '');
       if (invalid) {
         const reason = 'invalid or duplicate tool declaration';
         const receipt = await emit({ requestId, kind: 'tool.register', inputHash: sha256(declaration), outputHash: null,
@@ -139,12 +143,13 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
     },
     async claimLease({ leaseId, accountId, branch, paths, ttlMs = 60000 }, requestId = randomUUID()) {
       const started = new Date().toISOString(), timer = performance.now();
-      const normalized = Array.isArray(paths) ? normalizePaths(paths) : [];
+      const normalized = Array.isArray(paths) && paths.every((p) => typeof p === 'string') ? normalizePaths(paths) : [];
       const safePaths = normalized.length > 0 && normalized.every((p) => p && !p.startsWith('/') &&
-        !/^[A-Za-z]:/.test(p) && !p.split('/').includes('..'));
+        !/^[A-Za-z]:/.test(p) && !/[\\u0000-\\u001f]/.test(p) &&
+        p.split('/').every((segment) => segment && segment !== '.' && segment !== '..'));
       const input = { leaseId: leaseId ?? null, accountId: accountId ?? null, branch: branch ?? null, paths: normalized, ttlMs };
       const allowed = Boolean(accounts.has(accountId) && typeof leaseId === 'string' && leaseId && !leases.has(leaseId) &&
-        typeof branch === 'string' && branch && branch !== 'main' && Array.isArray(paths) && Number.isFinite(ttlMs) && ttlMs > 0 && safePaths && !leaseConflict(branch, normalized));
+        safeBranch(branch) && Array.isArray(paths) && Number.isFinite(ttlMs) && ttlMs > 0 && safePaths && !leaseConflict(branch, normalized));
       if (allowed) leases.set(leaseId, { leaseId, accountId, branch, paths: normalized, expiresAt: Date.now() + ttlMs });
       const receipt = await emit({ requestId, kind: 'branch.lease', accountId: accountId ?? null, branch: branch ?? null,
         inputHash: sha256(input), outputHash: sha256({ allowed }), startedAt: started, finishedAt: new Date().toISOString(),
@@ -163,6 +168,8 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
     },
     async runTask({ requestId = randomUUID(), accountId, branch, leaseId, toolName, input, cost = 1, requiredMemoryMb = null }) {
       const startedAt = new Date().toISOString(), timer = performance.now(), inputHash = sha256(input ?? null);
+      const requestHash = sha256({ accountId: accountId ?? null, branch: branch ?? null, leaseId: leaseId ?? null,
+        toolName: toolName ?? null, input: input ?? null, cost, requiredMemoryMb });
       const reject = async (reason, capacity = null, extra = {}) => {
         const receipt = await emit({ requestId, kind: 'task.rejected', accountId: accountId ?? null, branch: branch ?? null,
           toolName: toolName ?? null, inputHash, outputHash: null, startedAt, finishedAt: new Date().toISOString(),
@@ -172,22 +179,30 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
       if (typeof requestId !== 'string' || !requestId.trim() || !accounts.has(accountId)) return reject('invalid request id or unknown principal');
       if (requests.has(requestId)) {
         const prior = requests.get(requestId);
-        return reject(prior.inputHash === inputHash && prior.accountId === accountId ? 'duplicate request; not re-executed' : 'request id collision', null, { priorReceipt: prior.receipt ?? null });
+        return reject(prior.requestHash === requestHash && prior.accountId === accountId ? 'duplicate request; not re-executed' : 'request id collision', null, { priorReceipt: prior.receipt ?? null });
+      }
+      if (inFlight.has(requestId)) {
+        const prior = inFlight.get(requestId);
+        return reject(prior.requestHash === requestHash && prior.accountId === accountId ? 'duplicate request is already in flight' : 'request id collision while in flight');
       }
       const tool = tools.get(toolName);
       if (!tool) return reject('unknown tool');
       if (!accounts.get(accountId).capabilities.has(tool.capability)) return reject('capability denied');
-      if (!validLease(accountId, branch, leaseId)) return reject('valid branch lease required');
+      if (!safeBranch(branch) || !validLease(accountId, branch, leaseId)) return reject('valid non-main branch lease required');
       if (!Number.isFinite(cost) || cost <= 0 || budgetUsed + cost > projectBudget) return reject('shared project budget exhausted or invalid');
       if (requiredMemoryMb !== null && (!Number.isFinite(requiredMemoryMb) || requiredMemoryMb < 0)) return reject('invalid memory request');
+      inFlight.set(requestId, { accountId, requestHash });
       let capacity;
       try { capacity = await capacityProvider(); }
-      catch (error) { return reject('capacity provider failed: ' + sha256(String(error?.message ?? error))); }
+      catch (error) { inFlight.delete(requestId); return reject('capacity provider failed: ' + sha256(String(error?.message ?? error))); }
       const needMemory = requiredMemoryMb ?? tool.requiredMemoryMb;
       const capacityValid = capacity && Number.isFinite(capacity.freeRamMb) && Number.isInteger(capacity.workerSlots) && capacity.workerSlots >= 0 &&
         Number.isFinite(capacity.reserveRamMb ?? 0) && capacity.otherSessionActive === false;
       if (!capacityValid || capacity.workerSlots - activeInstances < 1 ||
-        capacity.freeRamMb - activeMemoryMb < needMemory + (capacity.reserveRamMb ?? 0)) return reject('capacity gate closed', capacity);
+        capacity.freeRamMb - activeMemoryMb < needMemory + (capacity.reserveRamMb ?? 0)) {
+        inFlight.delete(requestId);
+        return reject('capacity gate closed', capacity);
+      }
       budgetUsed += cost;
       activeInstances++;
       activeMemoryMb += needMemory;
@@ -201,7 +216,7 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
         const callReceipt = await emit({ requestId, kind: 'tool.call', instanceId, accountId, branch, leaseId, toolName, capability: tool.capability,
           inputHash, outputHash, implementationHash: tool.implementationHash, startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)),
           capacity, outcome: 'success' });
-        requests.set(requestId, { accountId, inputHash, receipt: callReceipt.receipt });
+        requests.set(requestId, { accountId, requestHash, receipt: callReceipt.receipt });
         const stopReceipt = await emit({ requestId, kind: 'instance.stop', instanceId, accountId, branch, toolName, inputHash, outputHash,
           startedAt, finishedAt: new Date().toISOString(), durationMs: 0, outcome: 'stopped' });
         return { ok: true, output, receipts: [startReceipt, callReceipt, stopReceipt] };
@@ -212,11 +227,12 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
           capacity, outcome: 'error', errorHash });
         const stopReceipt = await emit({ requestId, kind: 'instance.stop', instanceId, accountId, branch, toolName, inputHash, outputHash: null,
           startedAt, finishedAt: new Date().toISOString(), durationMs: 0, outcome: 'stopped_after_error' });
-        requests.set(requestId, { accountId, inputHash, receipt: failure.receipt });
+        requests.set(requestId, { accountId, requestHash, receipt: failure.receipt });
         return { ok: false, reason: 'tool execution failed', errorHash, receipts: [startReceipt, failure, stopReceipt] };
       } finally {
         activeInstances--;
         activeMemoryMb -= needMemory;
+        inFlight.delete(requestId);
       }
     },
     async runSwarm({ requestId = randomUUID(), branch, engines, input }) {
