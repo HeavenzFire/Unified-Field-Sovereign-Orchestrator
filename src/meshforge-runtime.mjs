@@ -181,6 +181,95 @@ export function createJsonlSink(path) {
     return queue;
   };
 }
+
+export function createJsonlLeaseStore(path) {
+  if (typeof path !== 'string' || !isAbsolute(path)) throw new TypeError('lease store path must be absolute');
+  let queue = Promise.resolve();
+  const lockPath = path + '.lock';
+  const withState = async (operation) => {
+    await mkdir(dirname(path), { recursive: true });
+    let lock;
+    try { lock = await open(lockPath, 'wx'); }
+    catch (error) {
+      if (error?.code === 'EEXIST') throw new Error('lease store is locked by another writer');
+      throw error;
+    }
+    try {
+      let raw = '';
+      try { raw = await readFile(path, 'utf8'); }
+      catch (error) { if (error?.code !== 'ENOENT') throw error; }
+      const lines = raw.length ? raw.split('\n') : [];
+      if (lines.at(-1) === '') lines.pop();
+      if (lines.some((line) => !line.trim())) throw new Error('blank line in lease ledger');
+      const records = lines.map((line) => JSON.parse(line));
+      const verified = verifyReceiptChain(records);
+      if (!verified.ok) throw new Error('lease ledger integrity failure: ' + verified.reason);
+      const leases = new Map();
+      for (const record of records) {
+        if (record.kind === 'lease.claim' && record.outcome === 'success') {
+          leases.set(record.leaseId, { leaseId: record.leaseId, accountId: record.accountId,
+            branch: record.branch, paths: record.paths, expiresAt: record.expiresAt });
+        } else if (record.kind === 'lease.release' && record.outcome === 'success') leases.delete(record.leaseId);
+      }
+      for (const [id, lease] of leases) if (lease.expiresAt <= Date.now()) leases.delete(id);
+      const append = async (event) => {
+        const record = seal({ sequence: records.length + 1, previousHash: records.at(-1)?.receipt ?? null,
+          eventId: randomUUID(), timestamp: new Date().toISOString(), ...event });
+        const handle = await open(path, 'a');
+        try { await handle.writeFile(JSON.stringify(record) + '\n', 'utf8'); await handle.sync(); }
+        finally { await handle.close(); }
+        records.push(record);
+        return record;
+      };
+      return await operation(leases, append);
+    } finally {
+      await lock.close();
+      await unlink(lockPath).catch(() => {});
+    }
+  };
+  const serialize = (fn) => {
+    const next = queue.then(fn, fn);
+    queue = next.catch(() => {});
+    return next;
+  };
+  return {
+    claim({ leaseId, accountId, branch, paths, expiresAt, requestId }) {
+      return serialize(() => withState(async (leases, append) => {
+        const conflict = [...leases.values()].some((held) => held.branch === branch &&
+          held.paths.some((a) => paths.some((b) => overlaps(a, b))));
+        const allowed = !leases.has(leaseId) && !conflict;
+        const receipt = await append({ requestId, kind: 'lease.claim', leaseId, accountId, branch, paths, expiresAt,
+          inputHash: sha256({ leaseId, accountId, branch, paths, expiresAt }),
+          outputHash: sha256({ allowed }), outcome: allowed ? 'success' : 'denied' });
+        if (allowed) leases.set(leaseId, { leaseId, accountId, branch, paths, expiresAt });
+        return { allowed, receipt };
+      }));
+    },
+    get(leaseId, requestId) {
+      return serialize(() => withState(async (leases, append) => {
+        const lease = leases.get(leaseId) ?? null;
+        const valid = Boolean(lease && lease.expiresAt > Date.now());
+        const receipt = await append({ requestId, kind: 'lease.check', leaseId,
+          accountId: lease?.accountId ?? null, branch: lease?.branch ?? null,
+          inputHash: sha256({ leaseId }), outputHash: sha256({ valid }),
+          outcome: valid ? 'success' : 'denied' });
+        return { lease: valid ? lease : null, receipt };
+      }));
+    },
+    release(leaseId, accountId, requestId) {
+      return serialize(() => withState(async (leases, append) => {
+        const lease = leases.get(leaseId);
+        const released = Boolean(lease && lease.accountId === accountId);
+        const receipt = await append({ requestId, kind: 'lease.release', leaseId, accountId,
+          branch: lease?.branch ?? null, inputHash: sha256({ leaseId, accountId }),
+          outputHash: sha256({ released }), outcome: released ? 'success' : 'denied' });
+        if (released) leases.delete(leaseId);
+        return { released, receipt };
+      }));
+    },
+  };
+}
+
 const normalizePaths = (paths) => [...new Set(paths.map((p) => p.replaceAll('\\', '/').replace(/^\.\//, '')))].sort();
 const safeBranch = (branch) => typeof branch === 'string' && branch.length <= 200 &&
   /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(branch) && branch !== 'main' && branch !== 'refs/heads/main' &&
