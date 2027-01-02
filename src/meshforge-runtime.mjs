@@ -420,7 +420,7 @@ export function createJsonlBudgetStore(path, limit) {
         records.push(record);
         return record;
       };
-      return await operation({ used, requests, append });
+      return await operation({ used, requests, append, head: records.at(-1)?.receipt ?? null });
     } finally {
       await lock.close();
       await unlink(lockPath).catch(() => {});
@@ -432,6 +432,7 @@ export function createJsonlBudgetStore(path, limit) {
     return next;
   };
   return {
+    limit,
     reserve({ requestId, accountId, requestHash, cost, projectLimit = limit }) {
       return serialize(() => withState(async (state) => {
         if (projectLimit !== limit || typeof requestId !== 'string' || !requestId.trim() ||
@@ -454,7 +455,7 @@ export function createJsonlBudgetStore(path, limit) {
     },
     snapshot() {
       return serialize(() => withState(async (state) => ({ limit, used: state.used, remaining: limit - state.used,
-        head: state.requests.size ? state.requests.values().next().value?.receipt ?? null : null })));
+        head: state.head })));
     },
     verify() {
       return serialize(() => withState(async ({ append, ...state }) => ({ ok: true, used: state.used })));
