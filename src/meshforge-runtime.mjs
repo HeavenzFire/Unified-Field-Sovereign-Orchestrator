@@ -179,7 +179,7 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
       if (!accounts.get(accountId).capabilities.has(tool.capability)) return reject('capability denied');
       if (!validLease(accountId, branch, leaseId)) return reject('valid branch lease required');
       if (!Number.isFinite(cost) || cost <= 0 || budgetUsed + cost > projectBudget) return reject('shared project budget exhausted or invalid');
-       !== null && (!Number.isFinite(requiredMemoryMb) || requiredMemoryMb < 0)) return reject('invalid memory request');
+      if (requiredMemoryMb !== null && (!Number.isFinite(requiredMemoryMb) || requiredMemoryMb < 0)) return reject('invalid memory request');
       let capacity;
       try { capacity = await capacityProvider(); }
       catch (error) { return reject('capacity provider failed: ' + sha256(String(error?.message ?? error))); }
