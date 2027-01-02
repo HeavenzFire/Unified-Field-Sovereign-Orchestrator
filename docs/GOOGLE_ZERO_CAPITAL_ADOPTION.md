@@ -54,3 +54,7 @@ Replacement priorities are engineering directions, not claims that those alterna
 Run: node --test test/*.test.mjs
 
 The new tests check registry completeness, zero-capital eligibility, billing denial and replacement separation. CI must independently execute the tests before the work is considered verified.
+
+## Implemented sovereign search increment
+
+The cloud-database and search-grounding replacement directions now have a bounded local v1 implementation in docs/HEAVENZFIRE_LOCAL_SOVEREIGN_SEARCH.md: content-addressed local storage, deterministic BM25 retrieval, provenance metadata, MCP stdio tools, and SHA-256 chained receipts. This is a local corpus search foundation, not a web crawler, vector database or full PostgreSQL replacement.

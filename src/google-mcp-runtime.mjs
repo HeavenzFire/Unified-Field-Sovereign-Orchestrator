@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { getGoogleMcpProvider } from './google-mcp-providers.mjs';
+import { getMcpProvider } from './mcp-providers.mjs';
 
 const PROTOCOL_VERSION = '2024-11-05';
 const MAX_LINE_BYTES = 1024 * 1024;
@@ -8,7 +8,7 @@ const ALLOWED_EXTRA_ENV = new Set(['NODE_ENV', 'GOOGLE_CLOUD_PROJECT', 'GCLOUD_P
 
 export function validateGoogleMcpRuntimeConfig(config) {
   const errors = [];
-  const provider = getGoogleMcpProvider(config?.providerId);
+  const provider = getMcpProvider(config?.providerId);
   if (!provider) errors.push('unknown Google MCP provider');
   else if (provider.transport !== 'stdio' || provider.mode !== 'stdio') errors.push('provider does not use stdio transport');
   if (typeof config?.command !== 'string' || !config.command.trim()) errors.push('absolute command path is required');
@@ -138,7 +138,7 @@ function isLoopbackEndpoint(value) {
 
 export function validateGoogleMcpHttpConfig(config) {
   const errors = [];
-  const provider = getGoogleMcpProvider(config?.providerId);
+  const provider = getMcpProvider(config?.providerId);
   if (!provider) errors.push('unknown Google MCP provider');
   else if (provider.transport !== 'http' || provider.mode !== 'http') errors.push('provider does not use HTTP transport');
   const endpoint = config?.endpoint ?? provider?.endpoint;
