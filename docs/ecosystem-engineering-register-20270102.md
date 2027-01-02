@@ -13,7 +13,7 @@ Standing constraints: branch-only changes; no main writes, merges, PR creation, 
 
 ## Inventory scope
 
-GitHub owner listing returned a first page of 100 repositories for HeavenzFire. The 11 repositories below were selected as the initial core/support set from current project context and repository metadata. This is not yet an exhaustive organization inventory. The local worktree status for every repository is **UNKNOWN** because GitHub metadata cannot reveal uncommitted local changes.
+GitHub owner listing returned 100 repositories on page 1; page 2 at offset 100 was empty. This establishes 100 repositories visible to the connected GitHub account at inventory time. The 11 repositories below are the initial core/support set selected from current project context and repository metadata; the remaining 89 are not yet role-classified or source-inspected. The local worktree status for every repository is **UNKNOWN** because GitHub metadata cannot reveal uncommitted local changes.
 
 | Repository | Verified default branch | Latest commit discovered by commit search | Observed branches / role |
 |---|---|---|---|
@@ -96,7 +96,7 @@ Remote CI success proves the workflow's declared test and receipt steps complete
 
 ## Explicit unknowns / blockers
 
-- Complete repository inventory: only first 100 owner repositories returned in this pass.
+- Full visible repository count: 100 repositories returned; only 11 core/support repositories were role-classified in this pass.
 - Current branch SHA for every branch other than the active integration branch: not established.
 - Local dirty/untracked state for every repository: not observable through GitHub.
 - CI/test counts for the latest integration run: run/job success verified; aggregate count not exposed in returned job metadata.
