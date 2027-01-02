@@ -1,6 +1,7 @@
 // Dual-provider browsing: local MCP first, TinyFish second, one active browser task.
 // TinyFish calls are opt-in because provider MCP usage is billable.
 import { createHash } from 'node:crypto';
+import { createTwoAccountRouter } from './two-account-router.mjs';
 
 const sha256 = (s) => createHash('sha256').update(s).digest('hex');
 const isHttpUrl = (value) => { try { const u = new URL(value); return u.protocol === 'http:' || u.protocol === 'https:'; } catch { return false; } };
@@ -8,9 +9,20 @@ const required = ['search', 'fetch', 'citations', 'independentVerify', 'receipts
 const receiptHash = (record) => { const { receipt, ...body } = record; return sha256(JSON.stringify(body)); };
 export const verifyBrowseReceipt = (record) => typeof record?.receipt === 'string' && receiptHash(record) === record.receipt;
 
-export function createBrowseRouter({ ownMcp, tinyfish, muse, allowTinyFish = false, maxTabs = 1 } = {}) {
+export function createBrowseRouter({ ownMcp, tinyfish, tinyfishAccounts, tinyfishSessionKey, muse, allowTinyFish = false, maxTabs = 1 } = {}) {
   if (!ownMcp || !muse) throw new Error('ownMcp and independent Muse verifier are required');
   if (maxTabs !== 1) throw new Error('browse router is hard-limited to one tab');
+  const accountRouter = tinyfishAccounts ? createTwoAccountRouter({ accounts: tinyfishAccounts, maxTabs }) : null;
+  if (allowTinyFish && (!accountRouter || !tinyfishSessionKey)) throw new Error('TinyFish opt-in requires two account handles and a session key');
+  const tinyfishCall = async (tool, args) => {
+    if (accountRouter) {
+      const routed = await accountRouter.call({ sessionKey: tinyfishSessionKey, tool, args });
+      if (routed.status !== 'COMPLETED') throw new Error('TINYFISH_ACCOUNT_ABSTAIN');
+      return routed;
+    }
+    if (!tinyfish) throw new Error('TinyFish provider unavailable');
+    return { result: await tinyfish.callTool(tool, args), accountId: null, receipt: null };
+  };
   let active = false;
   let sequence = 0;
   let previousReceipt = null;
@@ -26,7 +38,10 @@ export function createBrowseRouter({ ownMcp, tinyfish, muse, allowTinyFish = fal
       let secondary = null;
       if (allowTinyFish && tinyfish) {
         // Search is a single MCP tool call; no async run/polling and no browser actions.
-        secondary = await tinyfish.callTool('search', { query: task.query, purpose: 'independent source cross-check' });
+        const routed = await tinyfishCall('search', { query: task.query, purpose: 'independent source cross-check' });
+        secondary = routed.result;
+        task._tinyfishSearchReceipt = routed.receipt;
+        task._tinyfishAccountId = routed.accountId;
       }
       const candidates = [own, ...(secondary ? [secondary] : [])];
       const urls = [...new Set(candidates.flatMap((r) => Array.isArray(r?.results) ? r.results.map((x) => x.url).filter((u) => typeof u === 'string' && /^https?:\/\//.test(u)) : []))];
@@ -59,7 +74,7 @@ export function createBrowseRouter({ ownMcp, tinyfish, muse, allowTinyFish = fal
         schema: 'heavenzfire.browse-receipt.v1',
         seq: ++sequence,
         queryHash: sha256(task.query),
-        providers: ['ownMCP', ...(secondary ? ['TinyFish'] : [])],
+        providers: ['ownMCP', ...(secondary ? ['TinyFish'] : [])],\n        tinyfishAccountId: task._tinyfishAccountId ?? null,\n        tinyfishAccountReceipts: [task._tinyfishSearchReceipt?.receipt, task._tinyfishFetchReceipt?.receipt].filter(Boolean),
         prevReceipt: previousReceipt,
         pages: evidence.map((p) => ({ url: p.url, contentHash: sha256(p.text) })),
         museVerdict: verdict?.verdict ?? '0',
