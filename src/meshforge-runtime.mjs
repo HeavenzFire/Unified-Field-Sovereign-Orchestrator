@@ -58,7 +58,7 @@ export function createStdioMcpTool({ command, args = [], cwd, serverCodeHash, ti
     get activeProcesses() { return activeProcesses; },
     handler(toolName) {
       if (typeof toolName !== 'string' || !toolName.trim()) throw new TypeError('MCP tool name required');
-      return async (input) => {
+      return async (input, context = {}) => {
         const child = spawn(command, args, {
           cwd, shell: false, windowsHide: true,
           env: Object.fromEntries(['PATH', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP'].filter((key) => process.env[key]).map((key) => [key, process.env[key]])),
@@ -89,9 +89,9 @@ export function createStdioMcpTool({ command, args = [], cwd, serverCodeHash, ti
           exited = true;
           failPending(new Error('MCP process exited before response: ' + String(code) + '/' + String(signal)));
         });
-        const request = (method, params) => new Promise((resolve, reject) => {
+        const request = (method, params, requestId = null) => new Promise((resolve, reject) => {
           if (exited || child.stdin.destroyed) { reject(new Error('MCP process is not writable')); return; }
-          const id = nextId++;
+          const id = requestId ?? nextId++;
           const timer = setTimeout(() => { pending.delete(id); reject(new Error('MCP request timed out')); }, timeoutMs);
           pending.set(id, { resolve, reject, timer });
           child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n', (error) => {
@@ -108,7 +108,10 @@ export function createStdioMcpTool({ command, args = [], cwd, serverCodeHash, ti
             throw new Error('MCP initialize response failed protocol validation');
           }
           child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
-          const result = await request('tools/call', { name: toolName, arguments: input ?? {} });
+          const result = await request('tools/call', {
+            name: toolName, arguments: input ?? {},
+            _meta: { requestId: context.requestId ?? null, instanceId: context.instanceId ?? null },
+          }, context.requestId ?? null);
           if (!result || result.isError) throw new Error('MCP tool returned an error');
           return result;
         } finally {
