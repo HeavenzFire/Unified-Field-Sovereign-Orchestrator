@@ -150,6 +150,9 @@ test('durable JSONL sink persists independently verifiable chained receipts', as
     assert.equal(verifyReceiptChain(rows).ok, true);
     assert.equal(rows[0].requestId, 'durable-account');
     assert.equal(mesh.verify().ok, true);
+    const restartedSink = createJsonlSink(file);
+    await assert.rejects(restartedSink({ sequence: 1, previousHash: null, receipt: 'reset-attempt' }),
+      /non-empty receipt log requires explicit recovery/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
