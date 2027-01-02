@@ -16,6 +16,8 @@ async function setup({ projectBudget = 100, capacityProvider = capacity } = {}) 
   const leaseA = await mesh.claimLease({ leaseId: 'lease-A', accountId: 'gpt-A', branch: 'feat/meshforge-swarm-receipts-idle-gating', paths: ['src/a.mjs'] }, 'lease-A-claim');
   const leaseB = await mesh.claimLease({ leaseId: 'lease-B', accountId: 'gpt-B', branch: 'feat/meshforge-swarm-receipts-idle-gating', paths: ['src/b.mjs'] }, 'lease-B-claim');
   assert.ok(a.receipt && b.receipt && tool.receipt && leaseA.receipt && leaseB.receipt);
+  assert.equal(leaseA.allowed, true);
+  assert.equal(leaseB.allowed, true);
   return { mesh, a, b };
 }
 
