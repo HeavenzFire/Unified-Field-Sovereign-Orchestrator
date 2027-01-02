@@ -1,5 +1,5 @@
-// Zero-capital Google MCP provider contracts.
-// This module builds client configuration only; it never installs, launches,
+// Zero-capital Google MCP provider launch contracts.
+// This module builds launch descriptors only; it never installs, launches,
 // authenticates, or contacts a provider.
 const PROVIDERS = Object.freeze({
   "google-mcp-catalog": Object.freeze({
@@ -9,7 +9,7 @@ const PROVIDERS = Object.freeze({
     license: "Apache-2.0",
     mode: "catalog-only",
     operational: false,
-    reason: "The repository aggregates multiple server implementations and Gemini CLI extensions; it is not one universal stdio executable.",
+    reason: "The repository aggregates multiple server implementations and Gemini CLI extensions; it is not one universal executable.",
   }),
   "firebase-mcp": Object.freeze({
     id: "firebase-mcp",
@@ -21,6 +21,7 @@ const PROVIDERS = Object.freeze({
     package: "firebase-tools@16.0.0",
     command: "npx",
     args: ["--yes", "firebase-tools@16.0.0", "mcp"],
+    transport: "stdio",
     authBoundary: "Uses the local Firebase CLI identity when authenticated; project operations may call hosted Firebase services.",
   }),
   "mcp-toolbox": Object.freeze({
@@ -28,11 +29,13 @@ const PROVIDERS = Object.freeze({
     name: "MCP Toolbox for Databases",
     source: "https://github.com/googleapis/mcp-toolbox",
     license: "Apache-2.0",
-    mode: "stdio",
+    mode: "http",
     operational: false,
     package: "@toolbox-sdk/server@1.21.0",
     command: "npx",
     argsPrefix: ["--yes", "@toolbox-sdk/server@1.21.0", "--config"],
+    transport: "http",
+    endpoint: "http://127.0.0.1:5000/mcp",
     authBoundary: "Database access is determined by tools.yaml and its data-source credentials; prefer local PostgreSQL and environment-injected secrets.",
   }),
 });
@@ -41,18 +44,26 @@ const PACKAGE_SPEC = /^(?:firebase-tools|@toolbox-sdk\/server)@\d+\.\d+\.\d+$/;
 const SAFE_COMMANDS = new Set(["npx"]);
 
 export function listGoogleMcpProviders() {
-  return Object.values(PROVIDERS).map((provider) => ({ ...provider, args: provider.args && [...provider.args], argsPrefix: provider.argsPrefix && [...provider.argsPrefix] }));
+  return Object.values(PROVIDERS).map((provider) => ({
+    ...provider,
+    args: provider.args && [...provider.args],
+    argsPrefix: provider.argsPrefix && [...provider.argsPrefix],
+  }));
 }
 
 export function getGoogleMcpProvider(providerId) {
   const provider = PROVIDERS[providerId];
-  return provider ? { ...provider, args: provider.args && [...provider.args], argsPrefix: provider.argsPrefix && [...provider.argsPrefix] } : null;
+  return provider ? {
+    ...provider,
+    args: provider.args && [...provider.args],
+    argsPrefix: provider.argsPrefix && [...provider.argsPrefix],
+  } : null;
 }
 
 export function buildGoogleMcpServerConfig(providerId, options = {}) {
   const provider = PROVIDERS[providerId];
   if (!provider) throw new Error("unknown Google MCP provider: " + providerId);
-  if (provider.mode !== "stdio" || !provider.command) {
+  if (provider.mode === "catalog-only" || !provider.command) {
     throw new Error("provider is catalog-only; select a concrete server implementation");
   }
   if (!SAFE_COMMANDS.has(provider.command)) throw new Error("command is not allowlisted");
@@ -72,7 +83,8 @@ export function buildGoogleMcpServerConfig(providerId, options = {}) {
   return Object.freeze({
     command: provider.command,
     args: Object.freeze(args),
-    transport: "stdio",
+    transport: provider.transport,
+    ...(provider.endpoint ? { endpoint: provider.endpoint } : {}),
     // No env values are copied into configuration. Callers may inject secrets
     // through their own secret manager at launch time, never into source files.
   });
