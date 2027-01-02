@@ -40,7 +40,7 @@ export const anchorOf = (records) => {
   return v.ok ? { length: v.length, head: v.head } : null;
 };
 
-// Durable append sink: one process/runtime writer; each line is fsynced before acknowledged.
+// Durable append sink: one runtime writer; each JSONL record is fsynced before acknowledgement.
 export function createJsonlSink(path) {
   let queue = Promise.resolve();
   return (record) => {
@@ -94,13 +94,8 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
     }
     return false;
   }
-  async function eventReceipt({ requestId, kind, accountId = null, branch = null, input, output = null, started, outcome, extra = {} }) {
-    return emit({ requestId, kind, accountId, branch, inputHash: sha256(input ?? null), outputHash: output === null ? null : sha256(output),
-      startedAt: started, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - extra.timer).toFixed(3)),
-      outcome, ...extra.fields });
-  }
 
-  return {
+  const runtime = {
     get receipts() { return receipts.map((r) => ({ ...r })); },
     get budget() { return { limit: projectBudget, used: budgetUsed, remaining: projectBudget - budgetUsed }; },
     get activeInstances() { return activeInstances; },
@@ -108,8 +103,13 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
     accountTopology: topology,
     async registerAccount({ id, capabilities = [] }, requestId = randomUUID()) {
       const started = new Date().toISOString(), timer = performance.now();
-      if (!id || accounts.has(id)) {\n        const reason = 'principal id missing or duplicate';\n        const receipt = await emit({ requestId, kind: 'account.register', accountId: id ?? null, inputHash: sha256({ id, capabilities }), outputHash: null, startedAt: started, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)), outcome: 'denied', errorHash: sha256(reason) });\n        return { ok: false, reason, receipt };\n      }
-      const view = { id, capabilities: [...new Set(capabilities)].sort() };
+      const view = { id: id ?? null, capabilities: [...new Set(capabilities)].sort() };
+      if (!id || accounts.has(id)) {
+        const reason = 'principal id missing or duplicate';
+        const receipt = await emit({ requestId, kind: 'account.register', accountId: id ?? null, inputHash: sha256(view), outputHash: null,
+          startedAt: started, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)), outcome: 'denied', errorHash: sha256(reason) });
+        return { ok: false, reason, receipt };
+      }
       accounts.set(id, { id, capabilities: new Set(view.capabilities) });
       try {
         const receipt = await emit({ requestId, kind: 'account.register', accountId: id, inputHash: sha256(view), outputHash: sha256(view),
@@ -119,9 +119,15 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
     },
     async registerTool({ name, capability, handler, requiredMemoryMb = 0 }, requestId = randomUUID()) {
       const started = new Date().toISOString(), timer = performance.now();
-      if (!name || tools.has(name) || typeof handler !== 'function') throw new Error('tool missing, duplicate, or invalid handler');
-      if (!capability || !Number.isFinite(requiredMemoryMb) || requiredMemoryMb < 0) throw new Error('invalid tool capability/resource declaration');
-      const declaration = { name, capability, requiredMemoryMb };
+      const declaration = { name: name ?? null, capability: capability ?? null, requiredMemoryMb };
+      const invalid = !name || tools.has(name) || typeof handler !== 'function' || !capability ||
+        !Number.isFinite(requiredMemoryMb) || requiredMemoryMb < 0;
+      if (invalid) {
+        const reason = 'invalid or duplicate tool declaration';
+        const receipt = await emit({ requestId, kind: 'tool.register', inputHash: sha256(declaration), outputHash: null,
+          startedAt: started, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)), outcome: 'denied', errorHash: sha256(reason) });
+        return { ok: false, reason, receipt };
+      }
       tools.set(name, { ...declaration, handler });
       try {
         const receipt = await emit({ requestId, kind: 'tool.register', inputHash: sha256(declaration), outputHash: sha256(declaration),
@@ -132,13 +138,16 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
     async claimLease({ leaseId, accountId, branch, paths, ttlMs = 60000 }, requestId = randomUUID()) {
       const started = new Date().toISOString(), timer = performance.now();
       const normalized = normalizePaths(paths);
-      const input = { leaseId, accountId, branch, paths: normalized, ttlMs };
+      const safePaths = normalized.length > 0 && normalized.every((p) => p && !p.startsWith('/') &&
+        !/^[A-Za-z]:/.test(p) && !p.split('/').includes('..'));
+      const input = { leaseId: leaseId ?? null, accountId: accountId ?? null, branch: branch ?? null, paths: normalized, ttlMs };
       const allowed = Boolean(accounts.has(accountId) && leaseId && !leases.has(leaseId) && branch && branch !== 'main' &&
-        Number.isFinite(ttlMs) && ttlMs > 0 && normalized.length && !leaseConflict(accountId, branch, normalized));
+        Number.isFinite(ttlMs) && ttlMs > 0 && safePaths && !leaseConflict(branch, normalized));
       if (allowed) leases.set(leaseId, { leaseId, accountId, branch, paths: normalized, expiresAt: Date.now() + ttlMs });
       const receipt = await emit({ requestId, kind: 'branch.lease', accountId: accountId ?? null, branch: branch ?? null,
         inputHash: sha256(input), outputHash: sha256({ allowed }), startedAt: started, finishedAt: new Date().toISOString(),
-        durationMs: Number((performance.now() - timer).toFixed(3)), outcome: allowed ? 'success' : 'denied', reason: allowed ? null : 'lease conflict or invalid lease' });
+        durationMs: Number((performance.now() - timer).toFixed(3)), outcome: allowed ? 'success' : 'denied',
+        reason: allowed ? null : 'lease conflict or invalid lease' });
       return { allowed, receipt };
     },
     async releaseLease(leaseId, accountId, requestId = randomUUID()) {
@@ -167,7 +176,7 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
       if (!tool) return reject('unknown tool');
       if (!accounts.get(accountId).capabilities.has(tool.capability)) return reject('capability denied');
       if (!validLease(accountId, branch, leaseId)) return reject('valid branch lease required');
-      if (budgetUsed + cost > projectBudget || !Number.isFinite(cost) || cost <= 0) return reject('shared project budget exhausted or invalid');
+      if (!Number.isFinite(cost) || cost <= 0 || budgetUsed + cost > projectBudget) return reject('shared project budget exhausted or invalid');
       let capacity;
       try { capacity = await capacityProvider(); }
       catch (error) { return reject('capacity provider failed: ' + sha256(String(error?.message ?? error))); }
@@ -198,25 +207,66 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
         const failure = await emit({ requestId, kind: 'tool.call', instanceId, accountId, branch, leaseId, toolName, capability: tool.capability,
           inputHash, outputHash: null, startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)),
           capacity, outcome: 'error', errorHash });
-        await emit({ requestId, kind: 'instance.stop', instanceId, accountId, branch, toolName, inputHash, outputHash: null,
+        const stopReceipt = await emit({ requestId, kind: 'instance.stop', instanceId, accountId, branch, toolName, inputHash, outputHash: null,
           startedAt, finishedAt: new Date().toISOString(), durationMs: 0, outcome: 'stopped_after_error' });
         requests.set(requestId, { accountId, inputHash });
-        return { ok: false, reason: 'tool execution failed', errorHash, receipts: [startReceipt, failure] };
+        return { ok: false, reason: 'tool execution failed', errorHash, receipts: [startReceipt, failure, stopReceipt] };
       } finally {
         activeInstances--;
         activeMemoryMb -= needMemory;
       }
     },
-    async snapshotAccounts(requestId = randomUUID()) {\n      const startedAt = new Date().toISOString(), timer = performance.now(), snapshot = topology();\n      const receipt = await emit({ requestId, kind: 'account.topology', inputHash: sha256({ request: 'snapshot' }), outputHash: sha256(snapshot), startedAt,\n        finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)), outcome: 'measured' });\n      return { snapshot, receipt };\n    },\n    async runSwarm({ requestId = randomUUID(), branch, engines, input }) {\n      const startedAt = new Date().toISOString(), timer = performance.now(), engineResults = [];\n      for (let i = 0; i < engines.length; i++) {\n        const engine = engines[i];\n        const result = await this.runTask({ requestId: requestId + ':' + i, accountId: engine.accountId, branch, leaseId: engine.leaseId,\n          toolName: engine.toolName, input, cost: engine.cost ?? 1 });\n        if (!result.ok) {\n          const receipt = await emit({ requestId, kind: 'swarm.abort', branch, inputHash: sha256({ input, engines: engines.map(({ accountId, toolName, weight }) => ({ accountId, toolName, weight })) }),\n            outputHash: null, startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)), outcome: 'denied',\n            failedEngine: engine.toolName, failureReceipt: result.receipt?.receipt ?? result.receipts?.[1]?.receipt ?? null });\n          return { ok: false, reason: 'swarm engine failed or was denied', engineResults, receipt };\n        }\n        engineResults.push({ engine, output: result.output, receipts: result.receipts });\n      }\n      const decision = unifyEngines(engineResults.map(({ engine, output }) => ({ id: engine.toolName, weight: engine.weight, infer: () => output })), input);\n      const output = { decision: decision.decision, totals: decision.totals, weights: decision.weights, engines: decision.engines };\n      const receipt = await emit({ requestId, kind: 'swarm.decision', branch, inputHash: sha256({ input, engines: engines.map(({ accountId, toolName, weight }) => ({ accountId, toolName, weight })) }),\n        outputHash: sha256(output), startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)),\n        outcome: 'success', engineReceipts: engineResults.flatMap((r) => r.receipts.map((x) => x.receipt)), output });\n      return { ok: true, ...output, engineResults, receipt };\n    },\n    async recordPerformance({ requestId = randomUUID(), phase, metrics }) {
+    async runSwarm({ requestId = randomUUID(), branch, engines, input }) {
+      const startedAt = new Date().toISOString(), timer = performance.now(), engineResults = [];
+      for (let i = 0; i < engines.length; i++) {
+        const engine = engines[i];
+        const result = await runtime.runTask({ requestId: requestId + ':' + i, accountId: engine.accountId, branch, leaseId: engine.leaseId,
+          toolName: engine.toolName, input, cost: engine.cost ?? 1 });
+        if (!result.ok) {
+          const receipt = await emit({ requestId, kind: 'swarm.abort', branch,
+            inputHash: sha256({ input, engines: engines.map(({ accountId, toolName, weight }) => ({ accountId, toolName, weight })) }),
+            outputHash: null, startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)),
+            outcome: 'denied', failedEngine: engine.toolName, failureReceipt: result.receipt?.receipt ?? result.receipts?.[1]?.receipt ?? null });
+          return { ok: false, reason: 'swarm engine failed or was denied', engineResults, receipt };
+        }
+        engineResults.push({ engine, output: result.output, receipts: result.receipts });
+      }
+      let output;
+      try {
+        const decision = unifyEngines(engineResults.map(({ engine, output: value }) => ({ id: engine.toolName, weight: engine.weight, infer: () => value })), input);
+        output = { decision: decision.decision, totals: decision.totals, weights: decision.weights, engines: decision.engines };
+      } catch (error) {
+        const reason = String(error?.message ?? error);
+        const receipt = await emit({ requestId, kind: 'swarm.abort', branch,
+          inputHash: sha256({ input, engines: engines.map(({ accountId, toolName, weight }) => ({ accountId, toolName, weight })) }),
+          outputHash: null, startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)),
+          outcome: 'error', errorHash: sha256(reason) });
+        return { ok: false, reason: 'swarm aggregation failed', engineResults, receipt };
+      }
+      const receipt = await emit({ requestId, kind: 'swarm.decision', branch,
+        inputHash: sha256({ input, engines: engines.map(({ accountId, toolName, weight }) => ({ accountId, toolName, weight })) }),
+        outputHash: sha256(output), startedAt, finishedAt: new Date().toISOString(),
+        durationMs: Number((performance.now() - timer).toFixed(3)), outcome: 'success',
+        engineReceipts: engineResults.flatMap((r) => r.receipts.map((x) => x.receipt)), output });
+      return { ok: true, ...output, engineResults, receipt };
+    },
+    async snapshotAccounts(requestId = randomUUID()) {
+      const startedAt = new Date().toISOString(), timer = performance.now(), snapshot = topology();
+      const receipt = await emit({ requestId, kind: 'account.topology', inputHash: sha256({ request: 'snapshot' }), outputHash: sha256(snapshot),
+        startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)), outcome: 'measured' });
+      return { snapshot, receipt };
+    },
+    async recordPerformance({ requestId = randomUUID(), phase, metrics }) {
       if (!['idle', 'active'].includes(phase)) throw new Error('phase must be idle or active');
       const startedAt = new Date().toISOString(), timer = performance.now();
-      const receipt = await emit({ requestId, kind: 'performance.sample', phase, inputHash: sha256({ phase, metrics }), outputHash: sha256(metrics),
+      return emit({ requestId, kind: 'performance.sample', phase, inputHash: sha256({ phase, metrics }), outputHash: sha256(metrics),
         startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)), metrics, outcome: 'measured' });
-      return receipt;
     },
-    idleState() { return { idle: activeInstances === 0 && activeMemoryMb === 0, activeInstances, activeMemoryMb, persistentWorkers: 0 }; },\n    verify() { return verifyReceiptChain(receipts); },
+    idleState() { return { idle: activeInstances === 0 && activeMemoryMb === 0, activeInstances, activeMemoryMb, persistentWorkers: 0 }; },
+    verify() { return verifyReceiptChain(receipts); },
     anchor() { return anchorOf(receipts); },
   };
+  return runtime;
 }
 
 export function compareResourceSamples(idle, active) {
