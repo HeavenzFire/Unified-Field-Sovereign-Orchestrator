@@ -67,7 +67,7 @@ export function createStdioMcpTool({ command, args = [], cwd, serverCodeHash, ti
         activeProcesses++;
         const reader = createInterface({ input: child.stdout, crlfDelay: Infinity });
         const pending = new Map();
-        let nextId = 1, stderr = '', exited = false;
+        let nextId = 1, exited = false;
         const failPending = (error) => {
           for (const entry of pending.values()) { clearTimeout(entry.timer); entry.reject(error); }
           pending.clear();
@@ -83,8 +83,10 @@ export function createStdioMcpTool({ command, args = [], cwd, serverCodeHash, ti
           if (message.error) entry.reject(new Error('MCP JSON-RPC error ' + message.error.code));
           else entry.resolve(message.result);
         });
-        child.stderr.on('data', (chunk) => { stderr = (stderr + chunk.toString()).slice(-2048); });
-        child.on('error', (error) => failPending(new Error('MCP process spawn failed: ' + sha256(String(error?.message ?? error)))));
+        child.on('error', (error) => {
+          exited = true;
+          failPending(new Error('MCP process spawn failed: ' + sha256(String(error?.message ?? error))));
+        });
         child.on('exit', (code, signal) => {
           exited = true;
           failPending(new Error('MCP process exited before response: ' + String(code) + '/' + String(signal)));
