@@ -29,9 +29,9 @@ This is tamper-evident only relative to a separately retained anchor. It is **no
 
 The runtime creates no timers, daemons, polling loops, persistent worker pool, or model process. When no `runTask`/ `runSwarm` call is in progress, its active instance and reserved-memory counters return to zero. A caller must not schedule background work or start a model outside an admitted task. The capacity provider must fail closed if resource values or parallel-session ownership are unknown.
 
-## Local ZDH safety status at implementation time
+## Local ZDH safety status
 
-The most recent workstation measurement before this branch work reported 85.1 MB free RAM and zero available orchestrator worker slots. No local workers or models were started. Some previously identified Node/inference processes received stop requests, but a subsequent process-state verification was not obtained. Therefore this branch does not claim ZDH is idle or that RAM has recovered.
+The later measured host snapshot is in `zdh-operations.jsonl`: the Ollama server was stopped after confirming zero loaded models; its process and listener were subsequently absent. `HeavenzFire-SeatPipeline-Autopilot` is Disabled, its task XML backup exists, and a separate verification found zero remaining owned SeatPipeline processes. The shared MCP/PeerLink/Routes stack was deliberately left running because the other GPT session may depend on it. At the orchestrator sample, available memory was 373,080,064 bytes against a 536,870,912-byte reserve, so worker slots remained zero. No new worker or model was launched.
 
 ## Verification
 
@@ -53,3 +53,13 @@ Tests on this branch must be reported with exact command, exit status, counts, a
 - The host samples are before/after cleanup, not a controlled idle-versus-active benchmark. They show fewer processes, but free RAM fell from 595.5 MB to 419.1 MB across the sample window. Do not claim a RAM improvement from this change.
 - At the orchestrator sample, available memory was 373,080,064 bytes against a 536,870,912-byte reserve; estimated worker slots = 0, effective workers = 0, active workers = 0, active runs = 0. The capacity gate correctly remains closed.
 - The MCP, PeerLink, Routes, and Canopy shared stack was left running because the other GPT session may depend on it. No extra worker was started.
+
+
+## Hardening added after the first green CI run
+
+- Request IDs now bind the principal, branch, lease, tool, input, cost, and memory request; changed parameters under an existing ID are treated as collisions.
+- An in-flight request map is set before awaiting the capacity provider, preventing concurrent duplicate execution within one runtime.
+- Branch admission rejects `main` and its `refs/heads/main` alias, unsafe ref syntax, and traversal-like names. Lease paths reject non-string values, dot segments, parent segments, absolute paths, drive paths, and control characters.
+- The JSONL sink serializes writers with an exclusive lock file, verifies the persisted head before each append, and refuses to restart a new sequence on a non-empty log. A stale lock after a process crash intentionally fails closed and requires operator recovery.
+- These changes are code-reviewed but **NOT RUN** in a fresh CI job as of this documentation update. The last successful CI run was on the earlier head `94f48b92ae029a6f746f3b0172673e4c5a9e1e6f`: 202/202 Node tests passed; separate 100/100 swarm and 100/100 ecosystem gates passed.
+- This does not implement authenticated account identity, a shared cross-process lease database, durable request-state recovery, or a live MCP transport call. The new in-flight map and lease map are still process-local.
