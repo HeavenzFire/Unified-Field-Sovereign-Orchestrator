@@ -8,32 +8,41 @@ export function assertBranch(branch) {
 }
 export function unifyEngines(engines, input) {
   if (!Array.isArray(engines) || engines.length === 0) throw new Error('swarm needs at least one engine');
-  const ids = new Set(); let weightSum = 0;
+  const ids = new Set();
   for (const e of engines) {
-    if (!e.id || ids.has(e.id)) throw new Error(`duplicate or missing engine id: ${e.id}`);
+    if (!e || typeof e.id !== 'string' || !e.id || ids.has(e.id)) throw new Error(`duplicate or missing engine id: ${e?.id}`);
     if (!(e.weight > 0) || !Number.isFinite(e.weight)) throw new Error(`bad weight for ${e.id}`);
-    ids.add(e.id); weightSum += e.weight;
+    ids.add(e.id);
   }
-  const weights = {}; const totals = {};
-  for (const e of engines) {
-    const w = e.weight / weightSum; weights[e.id] = w;
-    const { choice, score } = e.infer(input);
-    if (typeof choice !== 'string' || !(score >= 0) || !Number.isFinite(score)) throw new Error(`bad inference from ${e.id}`);
-    totals[choice] = (totals[choice] ?? 0) + w * score;
+  const ordered = [...engines].sort((a, b) => a.id.localeCompare(b.id));
+  const maxWeight = Math.max(...ordered.map(e => e.weight));
+  const scaledTotal = ordered.reduce((sum, e) => sum + e.weight / maxWeight, 0);
+  const weights = Object.create(null), totals = new Map(), failures = [];
+  for (const e of ordered) {
+    const w = (e.weight / maxWeight) / scaledTotal; weights[e.id] = w;
+    try {
+      const result = e.infer(input);
+      if (typeof result?.choice !== 'string' || !(result.score >= 0) || !Number.isFinite(result.score)) throw new Error('invalid inference result');
+      const next = (totals.get(result.choice) ?? 0) + w * result.score;
+      if (!Number.isFinite(next)) throw new Error('weighted score overflow');
+      totals.set(result.choice, next);
+    } catch (error) { failures.push({ id: e.id, reason: error?.message ?? 'inference failed' }); }
   }
+  const plainTotals = Object.fromEntries([...totals.entries()].sort(([a], [b]) => a.localeCompare(b)));
   let decision = null;
-  for (const choice of Object.keys(totals).sort()) {
-    if (decision === null || totals[choice] > totals[decision]) decision = choice;
-  }
-  return { decision, totals, weights, engines: engines.length };
+  for (const choice of Object.keys(plainTotals)) if (decision === null || plainTotals[choice] > plainTotals[decision]) decision = choice;
+  return { decision, totals: plainTotals, weights, engines: engines.length, failures };
 }
 export function chiUnseen(value, seen, threshold = 3) {
   if (!Number.isFinite(value) || !Array.isArray(seen) || seen.length === 0 || seen.some((x) => !Number.isFinite(x))) throw new Error('chiUnseen needs a finite value and seen set');
   if (!Number.isFinite(threshold) || threshold < 0) throw new Error('bad threshold');
-  const mean = seen.reduce((a, b) => a + b, 0) / seen.length;
-  const sd = Math.sqrt(seen.reduce((a, b) => a + (b - mean) ** 2, 0) / seen.length);
-  const chi = sd === 0 ? (value === mean ? 0 : 1e9) : Math.abs(value - mean) / sd;
-  return { value, mean, sd, chi, unseen: chi > threshold };
+  const scale = Math.max(1, Math.abs(value), ...seen.map(Math.abs));
+  const values = seen.map(x => x / scale), meanN = values.reduce((a,b)=>a+b,0) / values.length;
+  const varianceN = values.reduce((a,b)=>a+(b-meanN)**2,0) / values.length;
+  const sdN = Math.sqrt(varianceN), mean = meanN * scale, sd = sdN * scale;
+  const unseen = sdN === 0 ? value / scale !== meanN : Math.abs((value / scale - meanN) / sdN) > threshold;
+  const chi = sdN === 0 ? (unseen ? Number.MAX_VALUE : 0) : Math.abs((value / scale - meanN) / sdN);
+  return { value, mean, sd, chi, unseen };
 }
 const round = (x) => Number(x.toFixed(12));
 export function swarmStep({ engines, input, seen, state, baseline, branch }) {
@@ -44,8 +53,8 @@ export function swarmStep({ engines, input, seen, state, baseline, branch }) {
   return makeReceipt({
     spec: 'Psi_swarm;Sigma(inference engines)->1;chi_unseen;drift(math)->min;100gate;branch!=main',
     branch,
-    decision: unified ? unified.decision : null,
-    escalate: novelty.unseen,
+    decision: unified?.failures.length ? null : unified?.decision ?? null,
+    escalate: novelty.unseen || !unified?.decision || unified.failures.length > 0,
     engines: engines.length,
     unseen: novelty.unseen,
     chi: round(novelty.chi),
@@ -74,7 +83,7 @@ const mulberry32 = (seed) => () => {
   t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
-export function gate100(seed = 1) {
+export function gate100(seed = 1, { validateTrial = () => true } = {}) {
   const rand = mulberry32(seed);
   let passed = 0;
   for (let trial = 0; trial < 100; trial++) {
@@ -86,7 +95,8 @@ export function gate100(seed = 1) {
     const stable = unifyEngines(engines, {}).decision === unifyEngines(permuted, {}).decision;
     const weightsSum = Object.values(unifyEngines(engines, {}).weights).reduce((a, b) => a + b, 0);
     if (typeof result.decision === 'string' && stable && result.driftAfter < result.driftBefore
-      && Math.abs(weightsSum - 1) < 1e-12 && verifyReceipt(result)) passed++;
+      && Math.abs(weightsSum - 1) < 1e-12 && verifyReceipt(result)
+      && validateTrial({ trial, result, stable, weightsSum }) === true) passed++;
   }
   return { trials: 100, passed, gate: passed === 100 };
 }

@@ -9,11 +9,11 @@ Receipt: `receipt = h(hash(R \\ h))` — SHA-256 twice over canonical JSON of th
 2. Psi_swarm (`src/swarm.mjs`, 12 tests): Sigma(inference engines) -> 1 (weights normalized to sum 1, one decision); chi_unseen novelty vs seen distribution; 100gate = 100 seeded trials, opens only at 100/100; abilities -> impossible? No: unregistered abilities refused with nearest + escalation, never faked.
 3. Psi_ecosystem (`src/ecosystem.mjs`, 10 tests): all 10 silos as 1 field; continuous build/refine until drift -> 0 (epsilon); coherence 1/(1+Delta); quota lawful (hard budget, capped exponential backoff, no evasion); ecosystem 100gate; receipt chain.
 
-chi_outlier -> seed: outliers seed the next refinement round (flagged, escalated, never silently absorbed).
+chi_outlier -> seed: current implementation exposes outlier flags only; automatic refinement-round seeding is planned, not implemented.
 
 ## Verification
 
-CI (`.github/workflows/mcp-bridge-silos.yml`) runs 28+12+10 tests, both 100gates, drift->0 convergence, and prints the compound receipt chain r1 -> r2 -> r3. The printed hashes in the CI log are the authoritative receipts for that commit.
+CI (`.github/workflows/mcp-bridge-silos.yml`) runs `node --test test/*.test.mjs` across all test files, then runs both seeded 100gates, validates the manifest and paired dataset, seals JSONL, and prints one r4 receipt. The receipt records the actual tested branch and `GITHUB_SHA`. Its JSONL anchor is retained separately by the sealing process; deriving an anchor from an untrusted file does not authenticate that file. CI logs identify the run and commit; they are not a hardware-backed signature.
 
 ## Next abilities
 

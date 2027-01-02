@@ -28,18 +28,17 @@ export function getSilo(id) {
 
 export function createBridge() {
   const audit = [];
-  return {
-    audit,
+  const snapshot = () => Object.freeze(audit.map((entry) => structuredClone(entry)));
+  return Object.freeze({
+    get audit() { return snapshot(); },
     route({ from, to, ability, payload = null, via = 'mcp-bridge' }) {
       if (via !== 'mcp-bridge') throw new Error('silos communicate only via mcp-bridge');
-      getSilo(from);
-      const target = getSilo(to);
+      getSilo(from); const target = getSilo(to);
       if (!target.abilities.includes(ability)) throw new Error(`${to} lacks ability: ${ability}`);
-      const entry = Object.freeze({ seq: audit.length + 1, from, via, to, ability, payload });
-      audit.push(entry);
-      return entry;
+      const entry = Object.freeze({ seq: audit.length + 1, from, via, to, ability, payload: structuredClone(payload) });
+      audit.push(entry); return structuredClone(entry);
     },
-  };
+  });
 }
 
 // abilities -> next: abilities offered by the next silo in the pipeline.
@@ -71,24 +70,31 @@ export function minimizeDrift(vector, baseline, alpha = 0.5) {
 // chi outlier: chi = |x - mean| / sd (population sd); flag chi > threshold.
 export function chiOutliers(values, threshold = 2) {
   checkVector(values, 'values');
-  const mean = values.reduce((a, b) => a + b, 0) / values.length;
-  const sd = Math.sqrt(values.reduce((a, b) => a + (b - mean) ** 2, 0) / values.length);
+  if (!Number.isFinite(threshold) || threshold < 0) throw new Error('threshold must be finite and >= 0');
+  const scale = Math.max(1, ...values.map(Math.abs));
+  const normalized = values.map((x) => x / scale);
+  const meanN = normalized.reduce((a, b) => a + b, 0) / normalized.length;
+  const varianceN = normalized.reduce((a, b) => a + (b - meanN) ** 2, 0) / normalized.length;
+  const sdN = Math.sqrt(varianceN), mean = meanN * scale, sd = sdN * scale;
   return values.map((value, index) => {
-    const chi = sd === 0 ? 0 : Math.abs(value - mean) / sd;
-    return { index, value, chi, outlier: chi > threshold };
+    const chi = sdN === 0 ? 0 : Math.abs((value / scale - meanN) / sdN);
+    return { index, value, mean, sd, chi, outlier: chi > threshold };
   });
 }
 
 // Sigma(all AI): sum every contributor's scores; consensus = max total.
 export function aggregate(contributions) {
-  const totals = {};
+  const totals = new Map();
   for (const scores of contributions) {
+    if (!scores || typeof scores !== 'object' || Array.isArray(scores)) throw new TypeError('contributions must be score objects');
     for (const [option, score] of Object.entries(scores)) {
       if (!Number.isFinite(score)) throw new Error(`non-finite score for ${option}`);
-      totals[option] = (totals[option] ?? 0) + score;
+      const next = (totals.get(option) ?? 0) + score;
+      if (!Number.isFinite(next)) throw new RangeError(`score total overflow for ${option}`);
+      totals.set(option, next);
     }
   }
-  return totals;
+  return Object.fromEntries([...totals.entries()].sort(([a], [b]) => a.localeCompare(b)));
 }
 
 export function consensus(contributions) {
@@ -103,8 +109,8 @@ export function consensus(contributions) {
 // Canonical JSON: recursively sorted keys, so hashing is order-independent.
 export function canonical(value) {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-  return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`;
+  if (Array.isArray(value)) return `[${value.map((v) => v === undefined || typeof v === 'function' || typeof v === 'symbol' ? 'null' : canonical(v)).join(',')}]`;
+  return `{${Object.keys(value).filter((k) => value[k] !== undefined && typeof value[k] !== 'function' && typeof value[k] !== 'symbol').sort().map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`;
 }
 
 export const hash = (text) => createHash('sha256').update(text).digest('hex');

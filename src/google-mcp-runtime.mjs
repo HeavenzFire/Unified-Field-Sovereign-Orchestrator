@@ -33,7 +33,7 @@ function safeEnvironment(extra = {}) {
 /** Owner-configured local stdio client. No shell, install, auto-download or cloud fallback. */
 export class GoogleMcpStdioClient {
   #child = null; #buffer = ''; #nextId = 1; #pending = new Map();
-  #closed = false; #started = false; #stderrBytes = 0;
+  #closed = false; #started = false; #starting = null; #stderrBytes = 0;
   constructor(config, { timeoutMs = 10_000, maxLineBytes = MAX_LINE_BYTES } = {}) {
     const checked = validateGoogleMcpRuntimeConfig(config);
     if (!checked.ok) throw new TypeError(checked.errors.join('; '));
@@ -47,19 +47,26 @@ export class GoogleMcpStdioClient {
   }
   async start() {
     if (this.#started) return this.status;
+    if (this.#starting) return this.#starting;
     if (this.#closed) throw new Error('client is stopped and cannot be restarted');
+    this.#starting = this.#start();
+    try { return await this.#starting; } finally { this.#starting = null; }
+  }
+  async #start() {
     this.#child = spawn(this.config.command, this.config.args, { cwd: this.config.cwd, env: safeEnvironment(this.config.env),
       shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     this.#child.stdout.setEncoding('utf8');
     this.#child.stdout.on('data', (chunk) => this.#consume(chunk));
     this.#child.stderr.on('data', (chunk) => { this.#stderrBytes += Buffer.byteLength(chunk); });
+    this.#child.stdin.on('error', (error) => { this.#failAll(new Error('MCP child stdin error: ' + error.message)); this.#child?.kill(); });
     this.#child.on('error', (error) => this.#failAll(new Error('MCP child process error: ' + error.message)));
     this.#child.on('exit', (code, signal) => { this.#closed = true; this.#failAll(new Error('MCP child exited: ' + (signal ?? code))); });
-    this.#started = true;
     try {
-      await this.#request('initialize', { protocolVersion: PROTOCOL_VERSION, capabilities: {},
+      const initialized = await this.#request('initialize', { protocolVersion: PROTOCOL_VERSION, capabilities: {},
         clientInfo: { name: 'HeavenzFire-Google-MCP-Bridge', version: '0.1.0' } });
+      if (initialized?.protocolVersion !== PROTOCOL_VERSION) throw new Error('MCP server selected an unsupported protocol version');
       this.#notify('notifications/initialized');
+      this.#started = true;
       return this.status;
     } catch (error) { await this.stop(); throw error; }
   }
@@ -76,7 +83,9 @@ export class GoogleMcpStdioClient {
       let message;
       try { message = JSON.parse(line); }
       catch { this.#failAll(new Error('MCP child emitted invalid JSON')); this.#child?.kill(); return; }
-      if (message.id !== undefined && this.#pending.has(message.id)) {
+      if (!message || typeof message !== 'object' || Array.isArray(message)) { this.#failAll(new Error('MCP child emitted invalid message')); this.#child?.kill(); return; }
+      if (message.method && message.id !== undefined) { const reply = message.method === 'ping' ? { jsonrpc: '2.0', id: message.id, result: {} } : { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not supported by this client' } }; this.#child.stdin.write(JSON.stringify(reply) + String.fromCharCode(10)); continue; }
+      if (message.id !== undefined && this.#pending.has(message.id) && !message.method) {
         const pending = this.#pending.get(message.id); clearTimeout(pending.timer); this.#pending.delete(message.id);
         if (message.error) pending.reject(new Error(message.error.message ?? 'MCP request failed'));
         else pending.resolve(message.result);
@@ -104,9 +113,15 @@ export class GoogleMcpStdioClient {
   }
   async listTools() {
     if (!this.#started || this.#closed) throw new Error('MCP client is not running');
-    const result = await this.#request('tools/list');
-    if (!Array.isArray(result?.tools)) throw new Error('MCP tools/list response lacks tools[]');
-    return result.tools.map((tool) => ({ name: tool.name, description: tool.description ?? '', inputSchema: tool.inputSchema ?? { type: 'object' } }));
+    const tools = []; let cursor; const seen = new Set();
+    for (let page = 0; page < 100; page++) {
+      const result = await this.#request('tools/list', cursor ? { cursor } : {});
+      if (!Array.isArray(result?.tools)) throw new Error('MCP tools/list response lacks tools[]');
+      tools.push(...result.tools); cursor = result.nextCursor;
+      if (!cursor) return tools.map((tool) => ({ name: tool.name, description: tool.description ?? '', inputSchema: tool.inputSchema ?? { type: 'object' } }));
+      if (seen.has(cursor)) throw new Error('MCP tools/list cursor repeated'); seen.add(cursor);
+    }
+    throw new Error('MCP tools/list page limit exceeded');
   }
   async callTool(name, args = {}) {
     if (!this.#started || this.#closed) throw new Error('MCP client is not running');
@@ -118,9 +133,10 @@ export class GoogleMcpStdioClient {
     if (this.#closed) return this.status;
     this.#closed = true; this.#failAll(new Error('MCP client stopped'));
     const child = this.#child;
-    if (child && child.exitCode === null && !child.killed) await new Promise((resolve) => {
-      const timer = setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 1500);
-      child.once('exit', () => { clearTimeout(timer); resolve(); }); child.kill('SIGTERM');
+    if (child && child.exitCode === null && child.signalCode === null) await new Promise((resolve) => {
+      const timer = setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); }, 1500);
+      child.once('exit', () => { clearTimeout(timer); resolve(); });
+      child.kill('SIGTERM');
     });
     return this.status;
   }
@@ -192,7 +208,7 @@ export class GoogleMcpHttpClient {
     if (this.#initialized) headers['mcp-protocol-version'] = PROTOCOL_VERSION;
     const response = await fetch(this.endpoint, {
       method: 'POST', headers, body: JSON.stringify(message),
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: AbortSignal.timeout(this.timeoutMs), redirect: 'error',
     });
     const session = response.headers.get('mcp-session-id');
     if (session) this.#sessionId = session;
@@ -218,10 +234,16 @@ export class GoogleMcpHttpClient {
   }
   async listTools() {
     if (!this.#started || this.#stopped) throw new Error('MCP HTTP client is not running');
-    const id = this.#nextId++;
-    const result = await this.#send({ jsonrpc: '2.0', id, method: 'tools/list', params: {} });
-    if (!Array.isArray(result?.tools)) throw new Error('MCP tools/list response lacks tools[]');
-    return result.tools.map((tool) => ({ name: tool.name, description: tool.description ?? '', inputSchema: tool.inputSchema ?? { type: 'object' } }));
+    const tools = []; let cursor; const seen = new Set();
+    for (let page = 0; page < 100; page++) {
+      const id = this.#nextId++;
+      const result = await this.#send({ jsonrpc: '2.0', id, method: 'tools/list', params: cursor ? { cursor } : {} });
+      if (!Array.isArray(result?.tools)) throw new Error('MCP tools/list response lacks tools[]');
+      tools.push(...result.tools); cursor = result.nextCursor;
+      if (!cursor) return tools.map((tool) => ({ name: tool.name, description: tool.description ?? '', inputSchema: tool.inputSchema ?? { type: 'object' } }));
+      if (seen.has(cursor)) throw new Error('MCP tools/list cursor repeated'); seen.add(cursor);
+    }
+    throw new Error('MCP tools/list page limit exceeded');
   }
   async callTool(name, args = {}) {
     if (!this.#started || this.#stopped) throw new Error('MCP HTTP client is not running');

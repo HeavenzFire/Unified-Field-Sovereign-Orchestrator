@@ -18,7 +18,7 @@ export function refineAllSilos(field, baseline, alpha = 0.5) {
 }
 export function refineContinuously(field, baseline, { alpha = 0.5, epsilon = 1e-6, maxSteps = 100 } = {}) {
   if (!(alpha > 0 && alpha < 1)) throw new Error('alpha must be in (0,1)');
-  if (!(epsilon > 0) || !Number.isInteger(maxSteps) || maxSteps < 0) throw new Error('bad epsilon/maxSteps');
+  if (!(Number.isFinite(epsilon) && epsilon > 0) || !Number.isInteger(maxSteps) || maxSteps < 0) throw new Error('bad epsilon/maxSteps');
   let current = field;
   const history = [fieldDrift(current, baseline)];
   while (history.at(-1) > epsilon && history.length - 1 < maxSteps) {
@@ -70,7 +70,7 @@ const mulberry32 = (seed) => () => {
   t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
-export function ecosystemGate100(seed = 7) {
+export function ecosystemGate100(seed = 7, { validateTrial = () => true } = {}) {
   const rand = mulberry32(seed);
   let passed = 0;
   for (let trial = 0; trial < 100; trial++) {
@@ -83,7 +83,8 @@ export function ecosystemGate100(seed = 7) {
     if (converged && steps <= 100 && quota.consume(steps) && quota.used <= 1000
       && verifyReceipt(first.record) && verifyReceipt(second.record)
       && second.record.prevReceipt === first.record.receipt
-      && second.record.driftAfter < first.record.driftAfter) passed++;
+      && second.record.driftAfter < first.record.driftAfter
+      && validateTrial({ trial, converged, steps, first, second }) === true) passed++;
   }
   return { trials: 100, passed, gate: passed === 100 };
 }

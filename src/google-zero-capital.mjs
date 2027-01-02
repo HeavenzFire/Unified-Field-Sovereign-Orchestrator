@@ -22,19 +22,22 @@ export function validateGoogleRegistry(registry = googleRegistry) {
   if (!Array.isArray(registry?.replace)) errors.push('replace must be an array');
 
   for (const item of [...adopt, ...replace]) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) { errors.push('registry entries must be objects'); continue; }
     if (!item.id || ids.has(item.id)) errors.push('missing or duplicate id: ' + (item.id ?? '<missing>'));
     ids.add(item.id);
   }
 
   for (const item of adopt) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     if (!APPROVED_COST_CLASSES.has(item.costClass)) errors.push('unrecognized or paid cost class: ' + item.id);
     if (item.requiresBilling !== false) errors.push('billing-required adoption blocked: ' + item.id);
     if (!item.license || !item.auth || !item.boundary) errors.push('incomplete adoption metadata: ' + item.id);
     if (!/^https:\/\//.test(item.source ?? '')) errors.push('source must be HTTPS: ' + item.id);
-    if (item.costClass === 'no-cost-hosted-quota' && !item.freeAllowance) errors.push('hosted no-cost service needs quota disclosure: ' + item.id);
+    if (item.costClass === 'no-cost-hosted-quota' && !(typeof item.freeAllowance === 'string' && item.freeAllowance.trim())) errors.push('hosted no-cost service needs quota disclosure: ' + item.id);
   }
 
   for (const item of replace) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     if (!item.googleDependency || !item.customDirection || !item.priority) {
       errors.push('incomplete replacement blueprint: ' + item.id);
     }
@@ -51,10 +54,11 @@ export function zeroCapitalDecision(item, options = {}) {
   if (item?.requiresBilling !== false) return { allow: false, reason: 'billing required or not explicitly ruled out' };
   if (!APPROVED_COST_CLASSES.has(item.costClass)) return { allow: false, reason: 'cost class is not approved' };
   if (!item.source || !item.license || !item.auth) return { allow: false, reason: 'source, license/terms and auth must be declared' };
-  if (item.costClass === 'no-cost-hosted-quota' && !item.freeAllowance) return { allow: false, reason: 'no-cost allowance is not documented' };
+  if (item.costClass === 'no-cost-hosted-quota' && !(typeof item.freeAllowance === 'string' && item.freeAllowance.trim())) return { allow: false, reason: 'no-cost allowance is not documented' };
   return { allow: true, reason: 'zero-capital policy satisfied' };
 }
 
 export function eligibleZeroCapitalItems(registry = googleRegistry) {
-  return (registry.adopt ?? []).filter((item) => zeroCapitalDecision(item).allow);
+  if (!validateGoogleRegistry(registry).ok) return [];
+  return registry.adopt.filter((item) => zeroCapitalDecision(item).allow);
 }
