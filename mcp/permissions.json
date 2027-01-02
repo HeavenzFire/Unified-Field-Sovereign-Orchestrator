@@ -81,6 +81,30 @@
       "no-login",
       "no-purchase",
       "no-background-runs"
-    ]
+    ],
+    "accounts": {
+      "default": "deny",
+      "requiredCount": 2,
+      "aliases": [
+        "tf-account-a",
+        "tf-account-b"
+      ],
+      "eachRequires": [
+        "explicit-owner-oauth-authorization",
+        "separate-session-handle"
+      ],
+      "secretStorage": "forbidden",
+      "crossAccountFailover": false,
+      "tools": [
+        "search",
+        "fetch_content"
+      ],
+      "sideEffects": [
+        "no-login",
+        "no-form-submit",
+        "no-purchase",
+        "no-background-runs"
+      ]
+    }
   }
 }
