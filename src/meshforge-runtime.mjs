@@ -174,7 +174,7 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
       const started = new Date().toISOString(), timer = performance.now();
       const normalized = Array.isArray(paths) && paths.every((p) => typeof p === 'string') ? normalizePaths(paths) : [];
       const safePaths = normalized.length > 0 && normalized.every((p) => p && !p.startsWith('/') &&
-        !/^[A-Za-z]:/.test(p) && /[\u0000-\u001f]/.test(p) &&
+        !/^[A-Za-z]:/.test(p) && !/[\u0000-\u001f]/.test(p) &&
         p.split('/').every((segment) => segment && segment !== '.' && segment !== '..'));
       const input = { leaseId: leaseId ?? null, accountId: accountId ?? null, branch: branch ?? null, paths: normalized, ttlMs };
       const allowed = Boolean(accounts.has(accountId) && typeof leaseId === 'string' && leaseId && !leases.has(leaseId) &&
