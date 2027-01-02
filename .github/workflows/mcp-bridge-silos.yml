@@ -1,7 +1,7 @@
 name: mcp-bridge-silos
 on:
   push:
-    branches: [feat/mcp-bridge-silos]
+    branches: [feat/mcp-bridge-silos, feat/meshforge-swarm-receipts-idle-gating]
   pull_request:
     branches: [main]
   workflow_dispatch:
