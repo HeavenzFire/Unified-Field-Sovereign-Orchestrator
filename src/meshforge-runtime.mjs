@@ -276,7 +276,7 @@ const safeBranch = (branch) => typeof branch === 'string' && branch.length <= 20
   !branch.includes('..') && !branch.includes('//') && !branch.endsWith('/') && !branch.endsWith('.') && !branch.includes('@{');
 const overlaps = (a, b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
 
-export function createMeshForge({ capacityProvider, projectBudget = Infinity, receiptSink = async () => {} } = {}) {
+export function createMeshForge({ capacityProvider, projectBudget = Infinity, receiptSink = async () => {}, leaseStore: providedLeaseStore = null } = {}) {
   if (typeof capacityProvider !== 'function') throw new TypeError('capacityProvider required');
   if (!(projectBudget > 0)) throw new TypeError('projectBudget must be positive');
   const accounts = new Map(), tools = new Map(), leases = new Map(), receipts = [], requests = new Map(), inFlight = new Map();
@@ -301,9 +301,34 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
     emitQueue = operation.catch(() => {});
     return operation;
   }
-  function validLease(accountId, branch, leaseId) {
-    const lease = leases.get(leaseId);
-    return Boolean(lease && lease.accountId === accountId && lease.branch === branch && lease.expiresAt > Date.now());
+  const memoryLeaseStore = {
+    async claim(lease) {
+      const prior = leases.get(lease.leaseId);
+      if (prior && prior.expiresAt <= Date.now()) leases.delete(lease.leaseId);
+      const allowed = !leases.has(lease.leaseId) && !leaseConflict(lease.branch, lease.paths);
+      if (allowed) leases.set(lease.leaseId, lease);
+      return { allowed, receipt: null };
+    },
+    async get(leaseId) {
+      const lease = leases.get(leaseId) ?? null;
+      return { lease: lease && lease.expiresAt > Date.now() ? lease : null, receipt: null };
+    },
+    async release(leaseId, accountId) {
+      const lease = leases.get(leaseId) ?? null;
+      const released = Boolean(lease && lease.accountId === accountId);
+      if (released) leases.delete(leaseId);
+      return { released, lease, receipt: null };
+    },
+  };
+  const activeLeaseStore = providedLeaseStore ?? memoryLeaseStore;
+  if (typeof activeLeaseStore.claim !== 'function' || typeof activeLeaseStore.get !== 'function' || typeof activeLeaseStore.release !== 'function') {
+    throw new TypeError('leaseStore must implement claim, get and release');
+  }
+  async function validLease(accountId, branch, leaseId, requestId) {
+    const result = await activeLeaseStore.get(leaseId, requestId);
+    const lease = result?.lease ?? null;
+    return { valid: Boolean(lease && lease.accountId === accountId && lease.branch === branch && lease.expiresAt > Date.now()),
+      receipt: result?.receipt ?? null };
   }
   function leaseConflict(branch, paths, exceptLeaseId = null) {
     const now = Date.now();
