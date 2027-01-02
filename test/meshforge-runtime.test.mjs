@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
 import {
-  createMeshForge, createJsonlSink, verifyReceipt, verifyReceiptChain, compareResourceSamples, createStdioMcpTool, createHttpMcpTool, sha256, createJsonlLeaseStore,
+  createMeshForge, createJsonlSink, verifyReceipt, verifyReceiptChain, compareResourceSamples, createStdioMcpTool, createHttpMcpTool, sha256, createJsonlLeaseStore, createJsonlBudgetStore,
 } from '../src/meshforge-runtime.mjs';
 
 const capacity = () => ({ freeRamMb: 4096, workerSlots: 1, reserveRamMb: 256, otherSessionActive: false });
@@ -470,4 +470,52 @@ test('one-shot Streamable HTTP MCP tool is called through MeshForge and leaves n
 test('HTTP MCP adapter rejects non-loopback endpoints before any network activity', () => {
   assert.throws(() => createHttpMcpTool({ endpoint: 'https://example.com/mcp', serverCodeHash: sha256('x') }), /loopback/);
   assert.throws(() => createHttpMcpTool({ endpoint: 'http://127.0.0.1:18888/mcp?token=leak', serverCodeHash: sha256('x') }), /loopback/);
+});
+
+
+test('durable shared project budget and request IDs coordinate independent runtimes', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'meshforge-shared-budget-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const budgetPath = join(dir, 'budget.jsonl');
+  const leasePath = join(dir, 'leases.jsonl');
+  const makeMesh = () => createMeshForge({ capacityProvider: capacity, projectBudget: 2,
+    budgetStore: createJsonlBudgetStore(budgetPath, 2), leaseStore: createJsonlLeaseStore(leasePath) });
+  const meshA = makeMesh(), meshB = makeMesh();
+  await meshA.registerAccount({ id: 'budget-principal-A', capabilities: ['infer'] }, 'budget-account-A');
+  await meshB.registerAccount({ id: 'budget-principal-B', capabilities: ['infer'] }, 'budget-account-B');
+  let callsA = 0, callsB = 0;
+  await meshA.registerTool({ name: 'budget-tool', capability: 'infer', handler: async (x) => { callsA++; return x; } }, 'budget-tool-A');
+  await meshB.registerTool({ name: 'budget-tool', capability: 'infer', handler: async (x) => { callsB++; return x; } }, 'budget-tool-B');
+  const branch = 'feat/meshforge-swarm-receipts-idle-gating';
+  await meshA.claimLease({ leaseId: 'budget-lease-A', accountId: 'budget-principal-A', branch, paths: ['src/a.mjs'] }, 'budget-lease-A-claim');
+  await meshB.claimLease({ leaseId: 'budget-lease-B', accountId: 'budget-principal-B', branch, paths: ['src/b.mjs'] }, 'budget-lease-B-claim');
+
+  const first = await meshA.runTask({ requestId: 'budget-cross-runtime-A', accountId: 'budget-principal-A',
+    branch, leaseId: 'budget-lease-A', toolName: 'budget-tool', input: { value: 1 }, cost: 1 });
+  assert.equal(first.ok, true);
+  const replay = await meshB.runTask({ requestId: 'budget-cross-runtime-A', accountId: 'budget-principal-B',
+    branch, leaseId: 'budget-lease-B', toolName: 'budget-tool', input: { value: 1 }, cost: 1 });
+  assert.equal(replay.ok, false);
+  assert.match(replay.reason, /duplicate|collision/);
+  assert.equal(callsB, 0);
+
+  const second = await meshB.runTask({ requestId: 'budget-cross-runtime-B', accountId: 'budget-principal-B',
+    branch, leaseId: 'budget-lease-B', toolName: 'budget-tool', input: { value: 2 }, cost: 1 });
+  assert.equal(second.ok, true);
+  const exhausted = await meshA.runTask({ requestId: 'budget-cross-runtime-C', accountId: 'budget-principal-A',
+    branch, leaseId: 'budget-lease-A', toolName: 'budget-tool', input: { value: 3 }, cost: 1 });
+  assert.equal(exhausted.ok, false);
+  assert.match(exhausted.reason, /budget/);
+  assert.equal(callsA, 1);
+  assert.equal(callsB, 1);
+
+  const snapshot = await meshA.budgetSnapshot();
+  assert.deepEqual(snapshot, { limit: 2, used: 2, remaining: 0, head: snapshot.head });
+  assert.match(snapshot.head, /^[a-f0-9]{64}$/);
+  const rows = (await readFile(budgetPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(verifyReceiptChain(rows).ok, true);
+  assert.equal(rows.filter((row) => row.kind === 'budget.reserve' && row.outcome === 'success').length, 2);
+  assert.equal(rows.some((row) => row.requestId === 'budget-cross-runtime-A' && row.accountId === 'budget-principal-A'), true);
+  assert.equal(meshA.idleState().idle, true);
+  assert.equal(meshB.idleState().idle, true);
 });
