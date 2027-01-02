@@ -1,7 +1,7 @@
 name: mcp-bridge-silos
 on:
   push:
-    branches: [feat/mcp-bridge-silos]
+    branches: [feat/mcp-bridge-silos, feat/browse-dual-provider-20270102]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -18,7 +18,7 @@ jobs:
       - name: branch != main (head ref on PRs)
         run: test "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}" != main
       - name: silo 28 + swarm 12 + ecosystem 10 + mcp 10 tests
-        run: node --test test/mcp-bridge-silos.test.mjs test/swarm.test.mjs test/ecosystem.test.mjs test/mcp-manifest.test.mjs
+        run: node --test test/mcp-bridge-silos.test.mjs test/swarm.test.mjs test/ecosystem.test.mjs test/mcp-manifest.test.mjs test/browse-router.test.mjs
       - name: compound receipts + 100gates + JSONL + dataset
         run: |
           node --input-type=module -e "import { makeReceipt, verifyReceipt } from './src/mcp-bridge-silos.mjs'; import { gate100 } from './src/swarm.mjs'; import { ecosystemGate100 } from './src/ecosystem.mjs'; import { validateManifest, manifestHash, permissionsHash } from './src/mcp-manifest.mjs'; import { sealJsonl, verifyJsonl, anchorOf, generatePairs, validatePairs, datasetHash } from './src/receipt-jsonl.mjs'; const swarmGate = gate100(42); const ecoGate = ecosystemGate100(7); const pairs = generatePairs(100); const dv = validatePairs(pairs); const jsonl = sealJsonl([{ layer: 'silos', tests: 28 }, { layer: 'swarm', gate: swarmGate }, { layer: 'ecosystem', gate: ecoGate }, { layer: 'mcp', tools: 21, manifestHash, permissionsHash, datasetHash: datasetHash(pairs) }]); const jv = verifyJsonl(jsonl, anchorOf(jsonl)); const r4 = makeReceipt({ spec: 'Psi_ecosystem;MCP manifest/permissions;JSONL;dataset;100gate;branch!=main;quota lawful', branch: 'feat/mcp-bridge-silos', manifestHash, permissionsHash, datasetHash: datasetHash(pairs), jsonlHead: jv.head, swarmGate, ecoGate }); console.log(jsonl); console.log(JSON.stringify(r4)); if (!validateManifest().ok || !dv.ok || !jv.ok || !verifyReceipt(r4) || !swarmGate.gate || !ecoGate.gate) process.exit(1);"
