@@ -389,23 +389,37 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
         !/^[A-Za-z]:/.test(p) && !/[\u0000-\u001f]/.test(p) &&
         p.split('/').every((segment) => segment && segment !== '.' && segment !== '..'));
       const input = { leaseId: leaseId ?? null, accountId: accountId ?? null, branch: branch ?? null, paths: normalized, ttlMs };
-      const allowed = Boolean(accounts.has(accountId) && typeof leaseId === 'string' && leaseId && !leases.has(leaseId) &&
-        safeBranch(branch) && Array.isArray(paths) && Number.isFinite(ttlMs) && ttlMs > 0 && safePaths && !leaseConflict(branch, normalized));
-      if (allowed) leases.set(leaseId, { leaseId, accountId, branch, paths: normalized, expiresAt: Date.now() + ttlMs });
+      const valid = Boolean(accounts.has(accountId) && typeof leaseId === 'string' && leaseId &&
+        safeBranch(branch) && Array.isArray(paths) && Number.isFinite(ttlMs) && ttlMs > 0 && safePaths);
+      let claim = { allowed: false, receipt: null }, storeError = null;
+      if (valid) {
+        try {
+          claim = await activeLeaseStore.claim({ leaseId, accountId, branch, paths: normalized,
+            expiresAt: Date.now() + ttlMs, requestId });
+        } catch (error) { storeError = sha256(String(error?.message ?? error)); }
+      }
+      const allowed = Boolean(valid && claim?.allowed && !storeError);
+      const reason = storeError ? 'lease store unavailable' : allowed ? null : 'lease conflict or invalid lease';
       const receipt = await emit({ requestId, kind: 'branch.lease', accountId: accountId ?? null, branch: branch ?? null,
-        inputHash: sha256(input), outputHash: sha256({ allowed }), startedAt: started, finishedAt: new Date().toISOString(),
-        durationMs: Number((performance.now() - timer).toFixed(3)), outcome: allowed ? 'success' : 'denied',
-        reason: allowed ? null : 'lease conflict or invalid lease' });
-      return { allowed, receipt };
+        inputHash: sha256(input), outputHash: sha256({ allowed }), storeReceipt: claim.receipt?.receipt ?? null,
+        startedAt: started, finishedAt: new Date().toISOString(),
+        durationMs: Number((performance.now() - timer).toFixed(3)),
+        outcome: storeError ? 'error' : allowed ? 'success' : 'denied', reason, ...(storeError ? { errorHash: storeError } : {}) });
+      return { allowed, reason, receipt, storeReceipt: claim.receipt ?? null };
     },
     async releaseLease(leaseId, accountId, requestId = randomUUID()) {
-      const started = new Date().toISOString(), timer = performance.now(), lease = leases.get(leaseId);
-      const released = Boolean(lease && lease.accountId === accountId);
-      if (released) leases.delete(leaseId);
-      const receipt = await emit({ requestId, kind: 'branch.release', accountId, branch: lease?.branch ?? null,
-        inputHash: sha256({ leaseId, accountId }), outputHash: sha256({ released }), startedAt: started,
-        finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)), outcome: released ? 'success' : 'denied' });
-      return { released, receipt };
+      const started = new Date().toISOString(), timer = performance.now();
+      let result = { released: false, lease: null, receipt: null }, storeError = null;
+      try { result = await activeLeaseStore.release(leaseId, accountId, requestId); }
+      catch (error) { storeError = sha256(String(error?.message ?? error)); }
+      const released = Boolean(result?.released && !storeError);
+      const receipt = await emit({ requestId, kind: 'branch.release', accountId, branch: result.lease?.branch ?? null,
+        inputHash: sha256({ leaseId, accountId }), outputHash: sha256({ released }),
+        storeReceipt: result.receipt?.receipt ?? null, startedAt, finishedAt: new Date().toISOString(),
+        durationMs: Number((performance.now() - timer).toFixed(3)),
+        outcome: storeError ? 'error' : released ? 'success' : 'denied',
+        ...(storeError ? { errorHash: storeError } : {}) });
+      return { released, receipt, storeReceipt: result.receipt ?? null };
     },
     async runTask({ requestId = randomUUID(), accountId, branch, leaseId, toolName, input, cost = 1, requiredMemoryMb = null }) {
       const startedAt = new Date().toISOString(), timer = performance.now(), inputHash = sha256(input ?? null);
