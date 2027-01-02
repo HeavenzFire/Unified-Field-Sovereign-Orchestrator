@@ -217,6 +217,19 @@
       "receipts"
     ],
     "verifier": "Muse",
-    "fallback": "ownMCP-first;TinyFish-opt-in-only;sequential"
+    "fallback": "ownMCP-first;TinyFish-opt-in-only;sequential",
+    "accounts": {
+      "required": 2,
+      "provider": "tinyfish",
+      "aliases": [
+        "tf-account-a",
+        "tf-account-b"
+      ],
+      "auth": "two-independent-owner-authorized-oauth-mcp-sessions",
+      "credentials": "runtime-injected-only;never-persisted",
+      "assignment": "sha256(sessionKey)[0:8] mod 2;sticky",
+      "unavailable": "ABSTAIN;no-cross-account-failover",
+      "status": "not-connected-until-each-oauth-session-is-live"
+    }
   }
 }
