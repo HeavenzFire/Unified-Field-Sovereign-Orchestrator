@@ -254,12 +254,14 @@ test('MeshForge launches a real MCP stdio server only for admitted calls and tea
   const dir = await mkdtemp(join(tmpdir(), 'meshforge-mcp-stdio-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const serverPath = fileURLToPath(new URL('../src/sovereign-search-mcp.mjs', import.meta.url));
+  const storePath = fileURLToPath(new URL('../src/sovereign-search-store.mjs', import.meta.url));
   const serverSource = await readFile(serverPath, 'utf8');
+  const storeSource = await readFile(storePath, 'utf8');
   const adapter = createStdioMcpTool({
     command: process.execPath,
     args: [serverPath, '--data-dir', dir],
     cwd: process.cwd(),
-    serverCodeHash: sha256(serverSource),
+    serverCodeHash: sha256({ serverSource, storeSource }),
     timeoutMs: 5000,
   });
   const { mesh } = await setup();
