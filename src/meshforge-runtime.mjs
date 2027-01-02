@@ -109,6 +109,10 @@ export function createStdioMcpTool({ command, args = [], cwd, serverCodeHash, ti
           if (initialized?.protocolVersion !== '2024-11-05' || initialized?.capabilities === undefined) {
             throw new Error('MCP initialize response failed protocol validation');
           }
+          const advertised = await request('tools/list', {});
+          if (!Array.isArray(advertised?.tools) || !advertised.tools.some((tool) => tool?.name === toolName)) {
+            throw new Error('MCP server did not advertise the requested tool');
+          }
           child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
           const result = await request('tools/call', {
             name: toolName, arguments: input ?? {},
