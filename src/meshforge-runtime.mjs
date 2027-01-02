@@ -1,26 +1,20 @@
-// MeshForge: event-driven, receipt-first task runtime.
-// No timers, daemons, background workers, model launches, or account quota aggregation.
-// A task runs only inside runTask(), after principal, lease, budget and capacity gates pass.
+// MeshForge: event-driven, receipt-first runtime. No idle workers, timers, daemons or model launches.
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFile, mkdir, open } from 'node:fs/promises';
+import { mkdir, open } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 export function canonical(value) {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value);
+  if (value === null || ['string', 'boolean'].includes(typeof value)) return JSON.stringify(value);
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) throw new TypeError('non-finite number');
     return JSON.stringify(value);
   }
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
-  if (typeof value === 'object') {
-    const keys = Object.keys(value).sort();
-    return '{' + keys.map((key) => JSON.stringify(key) + ':' + canonical(value[key])).join(',') + '}';
-  }
+  if (typeof value === 'object') return '{' + Object.keys(value).sort().map((k) => JSON.stringify(k) + ':' + canonical(value[k])).join(',') + '}';
   throw new TypeError('unsupported canonical value');
 }
 export const sha256 = (value) => createHash('sha256').update(typeof value === 'string' ? value : canonical(value)).digest('hex');
-
 function seal(record) {
   const { receipt: _ignored, ...body } = record;
   return { ...body, receipt: sha256(sha256(canonical(body))) };
@@ -45,7 +39,7 @@ export const anchorOf = (records) => {
   return v.ok ? { length: v.length, head: v.head } : null;
 };
 
-// Optional durable JSONL sink. A single runtime instance serializes appends and fsyncs each record.
+// Durable append sink: one process/runtime writer; each line is fsynced before acknowledged.
 export function createJsonlSink(path) {
   let queue = Promise.resolve();
   return (record) => {
@@ -55,155 +49,169 @@ export function createJsonlSink(path) {
       try { await handle.writeFile(JSON.stringify(record) + '\n', 'utf8'); await handle.sync(); }
       finally { await handle.close(); }
     };
-    queue = queue.then(write);
+    queue = queue.then(write, write);
     return queue;
   };
 }
-
-const normalizePaths = (paths) => [...new Set((paths ?? []).map((p) => String(p).replaceAll('\\\\', '/').replace(/^\.\//, '')))].sort();
+const normalizePaths = (paths) => [...new Set((paths ?? []).map((p) => String(p).replaceAll('\\', '/').replace(/^\.\//, '')))].sort();
 const overlaps = (a, b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
 
 export function createMeshForge({ capacityProvider, projectBudget = Infinity, receiptSink = async () => {} } = {}) {
   if (typeof capacityProvider !== 'function') throw new TypeError('capacityProvider required');
   if (!(projectBudget > 0)) throw new TypeError('projectBudget must be positive');
-  const accounts = new Map();
-  const tools = new Map();
-  const leases = new Map();
-  const receipts = [];
-  const requests = new Map();
-  let budgetUsed = 0;
-  let activeInstances = 0;
+  const accounts = new Map(), tools = new Map(), leases = new Map(), receipts = [], requests = new Map();
+  let budgetUsed = 0, activeInstances = 0, activeMemoryMb = 0, emitQueue = Promise.resolve();
 
-  async function emit(event) {
-    const record = seal({
-      sequence: receipts.length + 1,
-      previousHash: receipts.at(-1)?.receipt ?? null,
-      eventId: randomUUID(),
-      timestamp: new Date().toISOString(),
-      ...event,
-    });
-    receipts.push(record);
-    await receiptSink(record);
-    return record;
-  }
-  function accountView(id) {
-    const a = accounts.get(id);
-    if (!a) throw new Error('unknown principal');
-    return a;
-  }
-  function capabilityUnion() {
-    return [...new Set([...accounts.values()].flatMap((a) => [...a.capabilities]))].sort();
-  }
-  function capabilityIntersection() {
+  function topology() {
     const all = [...accounts.values()];
-    return all.length ? [...all[0].capabilities].filter((c) => all.every((a) => a.capabilities.has(c))).sort() : [];
+    const union = [...new Set(all.flatMap((a) => [...a.capabilities]))].sort();
+    const intersection = all.length ? [...all[0].capabilities].filter((c) => all.every((a) => a.capabilities.has(c))).sort() : [];
+    return { principals: [...accounts.keys()].sort(), capabilityUnion: union, capabilityIntersection: intersection,
+      provenance: Object.fromEntries(union.map((c) => [c, all.filter((a) => a.capabilities.has(c)).map((a) => a.id).sort()])),
+      budget: { limit: projectBudget, used: budgetUsed, remaining: projectBudget - budgetUsed } };
   }
-  function provenance(capability) {
-    return [...accounts.values()].filter((a) => a.capabilities.has(capability)).map((a) => a.id).sort();
+  function emit(event) {
+    const operation = emitQueue.then(async () => {
+      const record = seal({ sequence: receipts.length + 1, previousHash: receipts.at(-1)?.receipt ?? null,
+        eventId: randomUUID(), timestamp: new Date().toISOString(), ...event });
+      await receiptSink(record);
+      receipts.push(record);
+      return record;
+    });
+    emitQueue = operation.catch(() => {});
+    return operation;
   }
-  function activeLease(accountId, branch, paths) {
+  function validLease(accountId, branch, leaseId) {
+    const lease = leases.get(leaseId);
+    return Boolean(lease && lease.accountId === accountId && lease.branch === branch && lease.expiresAt > Date.now());
+  }
+  function leaseConflict(accountId, branch, paths) {
     const now = Date.now();
     for (const lease of leases.values()) {
-      if (lease.expiresAt <= now) continue;
-      if (lease.branch !== branch || lease.accountId === accountId) continue;
-      if (lease.paths.some((held) => paths.some((requested) => overlaps(held, requested)))) return false;
+      if (lease.expiresAt > now && lease.branch === branch && lease.accountId !== accountId &&
+        lease.paths.some((held) => paths.some((requested) => overlaps(held, requested)))) return true;
     }
-    return true;
+    return false;
+  }
+  async function eventReceipt({ requestId, kind, accountId = null, branch = null, input, output = null, started, outcome, extra = {} }) {
+    return emit({ requestId, kind, accountId, branch, inputHash: sha256(input ?? null), outputHash: output === null ? null : sha256(output),
+      startedAt: started, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - extra.timer).toFixed(3)),
+      outcome, ...extra.fields });
   }
 
   return {
     get receipts() { return receipts.map((r) => ({ ...r })); },
     get budget() { return { limit: projectBudget, used: budgetUsed, remaining: projectBudget - budgetUsed }; },
     get activeInstances() { return activeInstances; },
-    accountTopology() {
-      return { principals: [...accounts.keys()].sort(), capabilityUnion: capabilityUnion(), capabilityIntersection: capabilityIntersection(),
-        provenance: Object.fromEntries(capabilityUnion().map((c) => [c, provenance(c)])), budget: { limit: projectBudget, used: budgetUsed, remaining: projectBudget - budgetUsed } };
-    },
-    registerAccount({ id, capabilities = [] }) {
+    get activeMemoryMb() { return activeMemoryMb; },
+    accountTopology: topology,
+    async registerAccount({ id, capabilities = [] }, requestId = randomUUID()) {
+      const started = new Date().toISOString(), timer = performance.now();
       if (!id || accounts.has(id)) throw new Error('principal id missing or duplicate');
-      accounts.set(id, { id, capabilities: new Set(capabilities) });
-      return { id, capabilities: [...accounts.get(id).capabilities].sort() };
+      const view = { id, capabilities: [...new Set(capabilities)].sort() };
+      accounts.set(id, { id, capabilities: new Set(view.capabilities) });
+      try {
+        const receipt = await emit({ requestId, kind: 'account.register', accountId: id, inputHash: sha256(view), outputHash: sha256(view),
+          startedAt: started, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)), outcome: 'success' });
+        return { ...view, receipt };
+      } catch (error) { accounts.delete(id); throw error; }
     },
-    registerTool({ name, capability, handler, requiredMemoryMb = 0 }) {
+    async registerTool({ name, capability, handler, requiredMemoryMb = 0 }, requestId = randomUUID()) {
+      const started = new Date().toISOString(), timer = performance.now();
       if (!name || tools.has(name) || typeof handler !== 'function') throw new Error('tool missing, duplicate, or invalid handler');
       if (!capability || !Number.isFinite(requiredMemoryMb) || requiredMemoryMb < 0) throw new Error('invalid tool capability/resource declaration');
-      tools.set(name, { name, capability, handler, requiredMemoryMb });
-      return { name, capability, requiredMemoryMb };
+      const declaration = { name, capability, requiredMemoryMb };
+      tools.set(name, { ...declaration, handler });
+      try {
+        const receipt = await emit({ requestId, kind: 'tool.register', inputHash: sha256(declaration), outputHash: sha256(declaration),
+          startedAt: started, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)), outcome: 'success' });
+        return { ...declaration, receipt };
+      } catch (error) { tools.delete(name); throw error; }
     },
-    claimLease({ leaseId, accountId, branch, paths, ttlMs = 60000 }) {
-      accountView(accountId);
-      if (!leaseId || !branch || branch === 'main' || !Number.isFinite(ttlMs) || ttlMs <= 0) throw new Error('invalid lease request');
+    async claimLease({ leaseId, accountId, branch, paths, ttlMs = 60000 }, requestId = randomUUID()) {
+      const started = new Date().toISOString(), timer = performance.now();
       const normalized = normalizePaths(paths);
-      if (!normalized.length || !activeLease(accountId, branch, normalized)) return false;
-      leases.set(leaseId, { leaseId, accountId, branch, paths: normalized, expiresAt: Date.now() + ttlMs });
-      return true;
+      const input = { leaseId, accountId, branch, paths: normalized, ttlMs };
+      const allowed = Boolean(accounts.has(accountId) && leaseId && !leases.has(leaseId) && branch && branch !== 'main' &&
+        Number.isFinite(ttlMs) && ttlMs > 0 && normalized.length && !leaseConflict(accountId, branch, normalized));
+      if (allowed) leases.set(leaseId, { leaseId, accountId, branch, paths: normalized, expiresAt: Date.now() + ttlMs });
+      const receipt = await emit({ requestId, kind: 'branch.lease', accountId: accountId ?? null, branch: branch ?? null,
+        inputHash: sha256(input), outputHash: sha256({ allowed }), startedAt: started, finishedAt: new Date().toISOString(),
+        durationMs: Number((performance.now() - timer).toFixed(3)), outcome: allowed ? 'success' : 'denied', reason: allowed ? null : 'lease conflict or invalid lease' });
+      return { allowed, receipt };
     },
-    releaseLease(leaseId, accountId) {
-      const lease = leases.get(leaseId);
-      if (!lease || lease.accountId !== accountId) return false;
-      leases.delete(leaseId);
-      return true;
+    async releaseLease(leaseId, accountId, requestId = randomUUID()) {
+      const started = new Date().toISOString(), timer = performance.now(), lease = leases.get(leaseId);
+      const released = Boolean(lease && lease.accountId === accountId);
+      if (released) leases.delete(leaseId);
+      const receipt = await emit({ requestId, kind: 'branch.release', accountId, branch: lease?.branch ?? null,
+        inputHash: sha256({ leaseId, accountId }), outputHash: sha256({ released }), startedAt: started,
+        finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)), outcome: released ? 'success' : 'denied' });
+      return { released, receipt };
     },
     async runTask({ requestId = randomUUID(), accountId, branch, leaseId, toolName, input, cost = 1, requiredMemoryMb = null }) {
-      const startedAt = new Date().toISOString();
-      const start = performance.now();
-      const inputHash = sha256(input);
-      const principal = accounts.get(accountId);
-      const tool = tools.get(toolName);
-      const lease = leases.get(leaseId);
-      const capacity = await capacityProvider();
-      const needMemory = requiredMemoryMb ?? tool?.requiredMemoryMb ?? 0;
-      const reject = async (reason, kind = 'task.rejected') => {
-        const receipt = await emit({ requestId, kind, accountId: accountId ?? null, branch: branch ?? null, toolName: toolName ?? null,
-          inputHash, outputHash: null, startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - start).toFixed(3)),
-          capacity, outcome: 'denied', reason, errorHash: sha256(reason) });
+      const startedAt = new Date().toISOString(), timer = performance.now(), inputHash = sha256(input ?? null);
+      const reject = async (reason, capacity = null) => {
+        const receipt = await emit({ requestId, kind: 'task.rejected', accountId: accountId ?? null, branch: branch ?? null,
+          toolName: toolName ?? null, inputHash, outputHash: null, startedAt, finishedAt: new Date().toISOString(),
+          durationMs: Number((performance.now() - timer).toFixed(3)), capacity, outcome: 'denied', reason, errorHash: sha256(reason) });
         return { ok: false, reason, receipt };
       };
-      if (!requestId || !principal) return reject('unknown principal');
+      if (!requestId || !accounts.has(accountId)) return reject('unknown principal');
       if (requests.has(requestId)) {
         const prior = requests.get(requestId);
-        return prior.inputHash === inputHash && prior.accountId === accountId
-          ? { ok: false, reason: 'duplicate request; original not re-executed', receipt: prior.receipt }
-          : reject('request id collision');
+        return reject(prior.inputHash === inputHash && prior.accountId === accountId ? 'duplicate request; not re-executed' : 'request id collision');
       }
+      const tool = tools.get(toolName);
       if (!tool) return reject('unknown tool');
-      if (!principal.capabilities.has(tool.capability)) return reject('capability denied');
-      if (!lease || lease.accountId !== accountId || lease.branch !== branch || lease.expiresAt <= Date.now()) return reject('valid branch lease required');
-      if (!activeLease(accountId, branch, lease.paths)) return reject('branch/file ownership conflict');
+      if (!accounts.get(accountId).capabilities.has(tool.capability)) return reject('capability denied');
+      if (!validLease(accountId, branch, leaseId)) return reject('valid branch lease required');
       if (budgetUsed + cost > projectBudget || !Number.isFinite(cost) || cost <= 0) return reject('shared project budget exhausted or invalid');
-      if (!capacity || capacity.otherSessionActive || capacity.workerSlots < 1 || capacity.freeRamMb < needMemory + (capacity.reserveRamMb ?? 0)) return reject('capacity gate closed');
+      let capacity;
+      try { capacity = await capacityProvider(); }
+      catch (error) { return reject('capacity provider failed: ' + sha256(String(error?.message ?? error))); }
+      const needMemory = requiredMemoryMb ?? tool.requiredMemoryMb;
+      const capacityValid = capacity && Number.isFinite(capacity.freeRamMb) && Number.isFinite(capacity.workerSlots) &&
+        Number.isFinite(capacity.reserveRamMb ?? 0) && capacity.otherSessionActive === false;
+      if (!capacityValid || capacity.workerSlots - activeInstances < 1 ||
+        capacity.freeRamMb - activeMemoryMb < needMemory + (capacity.reserveRamMb ?? 0)) return reject('capacity gate closed', capacity);
       budgetUsed += cost;
       activeInstances++;
+      activeMemoryMb += needMemory;
       const instanceId = randomUUID();
-      const instanceStart = await emit({ requestId, kind: 'instance.start', instanceId, accountId, branch, leaseId, toolName, inputHash,
-        outputHash: null, startedAt, finishedAt: new Date().toISOString(), durationMs: 0, capacity, outcome: 'started' });
+      let startReceipt;
       try {
+        startReceipt = await emit({ requestId, kind: 'instance.start', instanceId, accountId, branch, leaseId, toolName,
+          inputHash, outputHash: null, startedAt, finishedAt: new Date().toISOString(), durationMs: 0, capacity, outcome: 'started' });
         const output = await tool.handler(input, { requestId, instanceId, accountId, branch });
         const outputHash = sha256(output);
-        const toolReceipt = await emit({ requestId, kind: 'tool.call', instanceId, accountId, branch, leaseId, toolName, capability: tool.capability,
-          inputHash, outputHash, startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - start).toFixed(3)),
+        const callReceipt = await emit({ requestId, kind: 'tool.call', instanceId, accountId, branch, leaseId, toolName, capability: tool.capability,
+          inputHash, outputHash, startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)),
           capacity, outcome: 'success' });
-        requests.set(requestId, { accountId, inputHash, receipt: toolReceipt });
-        const stop = await emit({ requestId, kind: 'instance.stop', instanceId, accountId, branch, toolName, inputHash, outputHash,
+        requests.set(requestId, { accountId, inputHash });
+        const stopReceipt = await emit({ requestId, kind: 'instance.stop', instanceId, accountId, branch, toolName, inputHash, outputHash,
           startedAt, finishedAt: new Date().toISOString(), durationMs: 0, outcome: 'stopped' });
-        return { ok: true, output, receipts: [instanceStart, toolReceipt, stop] };
+        return { ok: true, output, receipts: [startReceipt, callReceipt, stopReceipt] };
       } catch (error) {
-        const errorText = String(error?.message ?? error);
-        const failed = await emit({ requestId, kind: 'tool.call', instanceId, accountId, branch, leaseId, toolName, capability: tool.capability,
-          inputHash, outputHash: null, startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - start).toFixed(3)),
-          capacity, outcome: 'error', errorHash: sha256(errorText) });
-        const stop = await emit({ requestId, kind: 'instance.stop', instanceId, accountId, branch, toolName, inputHash, outputHash: null,
+        const message = String(error?.message ?? error), errorHash = sha256(message);
+        const failure = await emit({ requestId, kind: 'tool.call', instanceId, accountId, branch, leaseId, toolName, capability: tool.capability,
+          inputHash, outputHash: null, startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)),
+          capacity, outcome: 'error', errorHash });
+        await emit({ requestId, kind: 'instance.stop', instanceId, accountId, branch, toolName, inputHash, outputHash: null,
           startedAt, finishedAt: new Date().toISOString(), durationMs: 0, outcome: 'stopped_after_error' });
-        requests.set(requestId, { accountId, inputHash, receipt: failed });
-        return { ok: false, reason: 'tool execution failed', errorHash: sha256(errorText), receipts: [instanceStart, failed, stop] };
+        requests.set(requestId, { accountId, inputHash });
+        return { ok: false, reason: 'tool execution failed', errorHash, receipts: [startReceipt, failure] };
       } finally {
         activeInstances--;
+        activeMemoryMb -= needMemory;
       }
     },
     async recordPerformance({ requestId = randomUUID(), phase, metrics }) {
       if (!['idle', 'active'].includes(phase)) throw new Error('phase must be idle or active');
-      return emit({ requestId, kind: 'performance.sample', phase, inputHash: sha256({ phase, metrics }), outputHash: sha256(metrics),
-        startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), durationMs: 0, metrics, outcome: 'measured' });
+      const startedAt = new Date().toISOString(), timer = performance.now();
+      const receipt = await emit({ requestId, kind: 'performance.sample', phase, inputHash: sha256({ phase, metrics }), outputHash: sha256(metrics),
+        startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)), metrics, outcome: 'measured' });
+      return receipt;
     },
     verify() { return verifyReceiptChain(receipts); },
     anchor() { return anchorOf(receipts); },
@@ -212,6 +220,7 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
 
 export function compareResourceSamples(idle, active) {
   const fields = ['cpuPercent', 'workingSetMb', 'privateBytesMb', 'processCount'];
+  for (const sample of [idle, active]) for (const key of fields) if (!Number.isFinite(sample[key])) throw new TypeError('resource sample missing finite ' + key);
   const delta = Object.fromEntries(fields.map((key) => [key, Number((active[key] - idle[key]).toFixed(3))]));
-  return { idle: { ...idle }, active: { ...active }, delta, idleCpuPercent: idle.cpuPercent, activeCpuPercent: active.cpuPercent };
+  return { idle: { ...idle }, active: { ...active }, delta };
 }
