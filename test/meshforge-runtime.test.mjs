@@ -4,8 +4,9 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createServer } from 'node:http';
 import {
-  createMeshForge, createJsonlSink, verifyReceipt, verifyReceiptChain, compareResourceSamples, createStdioMcpTool, sha256, createJsonlLeaseStore,
+  createMeshForge, createJsonlSink, verifyReceipt, verifyReceiptChain, compareResourceSamples, createStdioMcpTool, createHttpMcpTool, sha256, createJsonlLeaseStore,
 } from '../src/meshforge-runtime.mjs';
 
 const capacity = () => ({ freeRamMb: 4096, workerSlots: 1, reserveRamMb: 256, otherSessionActive: false });
@@ -416,4 +417,57 @@ test('account + durable lease + MCP tools + Psi swarm execute end-to-end with id
   const leaseRows = (await readFile(leasePath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
   assert.equal(verifyReceiptChain(leaseRows).ok, true);
   assert.ok(leaseRows.filter((row) => row.kind === 'lease.check').length >= 3);
+});
+
+
+test('one-shot Streamable HTTP MCP tool is called through MeshForge and leaves no active request', async (t) => {
+  const calls = [];
+  let closedSession = false;
+  const server = createServer(async (req, res) => {
+    if (req.method === 'DELETE') {
+      closedSession = req.headers['mcp-session-id'] === 'meshforge-test-session';
+      res.writeHead(200).end();
+      return;
+    }
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const message = JSON.parse(raw);
+    calls.push({ method: message.method, requestId: message.id ?? null, session: req.headers['mcp-session-id'] ?? null });
+    if (message.method === 'notifications/initialized') {
+      res.writeHead(202, { 'Mcp-Session-Id': 'meshforge-test-session' }).end();
+      return;
+    }
+    let result;
+    if (message.method === 'initialize') result = { protocolVersion: '2024-11-05', capabilities: { tools: {} } };
+    else if (message.method === 'tools/list') result = { tools: [{ name: 'search_documents', inputSchema: { type: 'object' } }] };
+    else if (message.method === 'tools/call') result = { isError: false, content: [{ type: 'text', text: JSON.stringify({ query: message.params.arguments.query, requestId: message.params._meta.requestId }) }] };
+    else { res.writeHead(400).end(); return; }
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'meshforge-test-session' });
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const endpoint = 'http://127.0.0.1:' + server.address().port + '/mcp';
+  const adapter = createHttpMcpTool({ endpoint, serverCodeHash: sha256('mock-mcp-server-source-v1'), timeoutMs: 2000 });
+  const { mesh } = await setup();
+  await mesh.registerTool({ name: 'mcp.http.search', capability: 'infer', requiredMemoryMb: 32,
+    implementationHash: adapter.implementationHash, handler: adapter.handler('search_documents') }, 'http-tool-register');
+  const result = await mesh.runTask({ requestId: 'http-mcp-end-to-end', accountId: 'gpt-A',
+    branch: 'feat/meshforge-swarm-receipts-idle-gating', leaseId: 'lease-A', toolName: 'mcp.http.search',
+    input: { query: 'meshforge receipts' } });
+  assert.equal(result.ok, true);
+  assert.deepEqual(JSON.parse(result.output.content[0].text), { query: 'meshforge receipts', requestId: 'http-mcp-end-to-end' });
+  assert.deepEqual(calls.map((x) => x.method), ['initialize', 'tools/list', 'notifications/initialized', 'tools/call']);
+  assert.ok(calls.filter((x) => x.requestId).every((x) => x.session === 'meshforge-test-session'));
+  assert.equal(closedSession, true);
+  assert.equal(adapter.activeRequests, 0);
+  assert.equal(mesh.activeInstances, 0);
+  assert.equal(mesh.idleState().idle, true);
+  assert.equal(result.receipts.every((r) => verifyReceipt(r) && r.requestId === 'http-mcp-end-to-end'), true);
+  assert.equal(mesh.verify().ok, true);
+});
+
+test('HTTP MCP adapter rejects non-loopback endpoints before any network activity', () => {
+  assert.throws(() => createHttpMcpTool({ endpoint: 'https://example.com/mcp', serverCodeHash: sha256('x') }), /loopback/);
+  assert.throws(() => createHttpMcpTool({ endpoint: 'http://127.0.0.1:18888/mcp?token=leak', serverCodeHash: sha256('x') }), /loopback/);
 });
