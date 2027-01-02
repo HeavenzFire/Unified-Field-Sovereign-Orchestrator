@@ -4,12 +4,15 @@ import { createHash } from 'node:crypto';
 
 const sha256 = (s) => createHash('sha256').update(s).digest('hex');
 const required = ['search', 'fetch', 'citations', 'independentVerify', 'receipts'];
+const receiptHash = (record) => { const { receipt, ...body } = record; return sha256(JSON.stringify(body)); };
+export const verifyBrowseReceipt = (record) => typeof record?.receipt === 'string' && receiptHash(record) === record.receipt;
 
 export function createBrowseRouter({ ownMcp, tinyfish, muse, allowTinyFish = false, maxTabs = 1 } = {}) {
   if (!ownMcp || !muse) throw new Error('ownMcp and independent Muse verifier are required');
   if (maxTabs !== 1) throw new Error('browse router is hard-limited to one tab');
   let active = false;
   let sequence = 0;
+  let previousReceipt = null;
   const receipts = [];
 
   async function run(task) {
@@ -32,10 +35,19 @@ export function createBrowseRouter({ ownMcp, tinyfish, muse, allowTinyFish = fal
         const page = await ownMcp.fetch({ url, maxChars: task.maxChars ?? 12000 });
         fetched.push({ url, title: page?.title ?? '', text: page?.text ?? page?.content ?? '' });
       }
+      if (secondary && tinyfish) {
+        const tinyPages = await tinyfish.callTool('fetch_content', { urls: urls.slice(0, task.maxPages ?? 5), format: 'markdown', links: true, purpose: 'independent content cross-check' });
+        const pages = Array.isArray(tinyPages?.pages) ? tinyPages.pages : Array.isArray(tinyPages?.results) ? tinyPages.results : [];
+        for (const p of pages) {
+          const url = p.url;
+          const text = p.text ?? p.content ?? p.markdown ?? '';
+          if (typeof url === 'string' && /^https?:\\/\\//.test(url) && typeof text === 'string' && text.length) fetched.push({ url, title: p.title ?? '', text, provider: 'TinyFish' });
+        }
+      }
       const evidence = fetched.filter((p) => p.text.length > 0);
       const verdict = await muse.verify({ query: task.query, searchResults: candidates, pages: evidence });
       const capabilities = {
-        search: candidates.length > 0,
+        search: candidates.some((r) => Array.isArray(r?.results) && r.results.length > 0),
         fetch: evidence.length > 0,
         citations: evidence.every((p) => /^https?:\/\//.test(p.url)),
         independentVerify: verdict?.independent === true && ['+1', '0', '-1'].includes(verdict?.verdict),
@@ -47,6 +59,7 @@ export function createBrowseRouter({ ownMcp, tinyfish, muse, allowTinyFish = fal
         seq: ++sequence,
         queryHash: sha256(task.query),
         providers: ['ownMCP', ...(secondary ? ['TinyFish'] : [])],
+        prevReceipt: previousReceipt,
         pages: evidence.map((p) => ({ url: p.url, contentHash: sha256(p.text) })),
         museVerdict: verdict?.verdict ?? '0',
         capabilities,
@@ -55,7 +68,8 @@ export function createBrowseRouter({ ownMcp, tinyfish, muse, allowTinyFish = fal
         startedAt: new Date(started).toISOString(),
         completedAt: new Date().toISOString(),
       };
-      record.receipt = sha256(JSON.stringify(record));
+      record.receipt = receiptHash(record);
+      previousReceipt = record.receipt;
       receipts.push(Object.freeze(record));
       return { status: record.status, evidence, verdict: verdict ?? { verdict: '0', reason: 'Muse unavailable' }, receipt: record };
     } finally {
