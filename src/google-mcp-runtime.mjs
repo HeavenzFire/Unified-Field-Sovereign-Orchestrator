@@ -171,6 +171,7 @@ export class GoogleMcpHttpClient {
   #sessionId = null;
   #started = false;
   #stopped = false;
+  #initialized = false;
   constructor(config = {}, { timeoutMs = 10_000 } = {}) {
     const checked = validateGoogleMcpHttpConfig(config);
     if (!checked.ok) throw new TypeError(checked.errors.join('; '));
