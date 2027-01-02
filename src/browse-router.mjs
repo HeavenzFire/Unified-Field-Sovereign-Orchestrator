@@ -36,7 +36,7 @@ export function createBrowseRouter({ ownMcp, tinyfish, tinyfishAccounts, tinyfis
     try {
       const own = await ownMcp.search({ query: task.query, maxResults: task.maxResults ?? 5 });
       let secondary = null;
-      if (allowTinyFish && tinyfish) {
+      if (allowTinyFish) {
         // Search is a single MCP tool call; no async run/polling and no browser actions.
         const routed = await tinyfishCall('search', { query: task.query, purpose: 'independent source cross-check' });
         secondary = routed.result;
@@ -51,8 +51,10 @@ export function createBrowseRouter({ ownMcp, tinyfish, tinyfishAccounts, tinyfis
         const page = await ownMcp.fetch({ url, maxChars: task.maxChars ?? 12000 });
         fetched.push({ url, title: page?.title ?? '', text: page?.text ?? page?.content ?? '' });
       }
-      if (secondary && tinyfish) {
-        const tinyPages = await tinyfish.callTool('fetch_content', { urls: urls.slice(0, task.maxPages ?? 5), format: 'markdown', links: true, purpose: 'independent content cross-check' });
+      if (secondary && (tinyfish || accountRouter)) {
+        const routed = await tinyfishCall('fetch_content', { urls: urls.slice(0, task.maxPages ?? 5), format: 'markdown', links: true, purpose: 'independent content cross-check' });
+        const tinyPages = routed.result;
+        task._tinyfishFetchReceipt = routed.receipt;
         const pages = Array.isArray(tinyPages?.pages) ? tinyPages.pages : Array.isArray(tinyPages?.results) ? tinyPages.results : [];
         for (const p of pages) {
           const url = p.url;
