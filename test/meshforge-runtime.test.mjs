@@ -372,7 +372,9 @@ test('account + durable lease + MCP tools + Psi swarm execute end-to-end with id
     serverCodeHash: sha256({ serverSource, storeSource }), timeoutMs: 5000 });
   const mesh = createMeshForge({ capacityProvider: capacity, projectBudget: 10,
     leaseStore: createJsonlLeaseStore(leasePath) });
-  await mesh.registerAccount({ id: 'gpt-A', capabilities: ['read'] }, 'e2e-account-register');
+  await mesh.registerAccount({ id: 'gpt-A', capabilities: ['read', 'verify'] }, 'e2e-account-A-register');
+  await mesh.registerAccount({ id: 'gpt-B', capabilities: ['read'] }, 'e2e-account-B-register');
+  assert.deepEqual(mesh.accountTopology().capabilityIntersection, ['read']);
   await mesh.registerTool({ name: 'mcp.ingest', capability: 'read', requiredMemoryMb: 64,
     implementationHash: adapter.implementationHash, handler: adapter.handler('ingest_text') }, 'e2e-ingest-register');
   const makeSearch = (queryKey) => async (input, context) => {
@@ -386,19 +388,22 @@ test('account + durable lease + MCP tools + Psi swarm execute end-to-end with id
   await mesh.registerTool({ name: 'mcp.search-beta', capability: 'read', requiredMemoryMb: 64,
     implementationHash: adapter.implementationHash, handler: makeSearch('queryB') }, 'e2e-beta-register');
   const branch = 'feat/meshforge-swarm-receipts-idle-gating';
-  const lease = await mesh.claimLease({ leaseId: 'e2e-lease', accountId: 'gpt-A', branch,
-    paths: ['src/sovereign-search-store.mjs'] }, 'e2e-lease-claim');
-  assert.equal(lease.allowed, true);
+  const leaseA = await mesh.claimLease({ leaseId: 'e2e-lease-A', accountId: 'gpt-A', branch,
+    paths: ['src/sovereign-search-mcp.mjs'] }, 'e2e-lease-A-claim');
+  const leaseB = await mesh.claimLease({ leaseId: 'e2e-lease-B', accountId: 'gpt-B', branch,
+    paths: ['src/sovereign-search-store.mjs'] }, 'e2e-lease-B-claim');
+  assert.equal(leaseA.allowed, true);
+  assert.equal(leaseB.allowed, true);
   const ingest = await mesh.runTask({ requestId: 'e2e-ingest-call', accountId: 'gpt-A', branch,
-    leaseId: 'e2e-lease', toolName: 'mcp.ingest',
+    leaseId: 'e2e-lease-A', toolName: 'mcp.ingest',
     input: { title: 'MeshForge swarm evidence', text: 'MeshForge sovereign retrieval receipts through local MCP stdio.' } });
   assert.equal(ingest.ok, true);
   const document = JSON.parse(ingest.output.content[0].text);
   const swarm = await mesh.runSwarm({ requestId: 'e2e-swarm-call', branch,
     input: { queryA: 'sovereign retrieval', queryB: 'MeshForge receipts' },
     engines: [
-      { accountId: 'gpt-A', leaseId: 'e2e-lease', toolName: 'mcp.search-alpha', weight: 1 },
-      { accountId: 'gpt-A', leaseId: 'e2e-lease', toolName: 'mcp.search-beta', weight: 1 },
+      { accountId: 'gpt-A', leaseId: 'e2e-lease-A', toolName: 'mcp.search-alpha', weight: 1 },
+      { accountId: 'gpt-B', leaseId: 'e2e-lease-B', toolName: 'mcp.search-beta', weight: 1 },
     ] });
   assert.equal(swarm.ok, true);
   assert.equal(swarm.decision, document.id);
