@@ -1,6 +1,6 @@
 // MeshForge: event-driven, receipt-first runtime. No idle workers, timers, daemons or model launches.
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open } from 'node:fs/promises';
+import { mkdir, open, readFile, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { unifyEngines } from './swarm.mjs';
@@ -42,13 +42,42 @@ export const anchorOf = (records) => {
 
 // Durable append sink: one runtime writer; each JSONL record is fsynced before acknowledgement.
 export function createJsonlSink(path) {
-  let queue = Promise.resolve();
+  let queue = Promise.resolve(), initialized = false, lastSequence = 0, lastReceipt = null;
+  const lockPath = path + '.lock';
   return (record) => {
     const write = async () => {
       await mkdir(dirname(path), { recursive: true });
-      const handle = await open(path, 'a');
-      try { await handle.writeFile(JSON.stringify(record) + '\n', 'utf8'); await handle.sync(); }
-      finally { await handle.close(); }
+      let lock;
+      try { lock = await open(lockPath, 'wx'); }
+      catch (error) {
+        if (error?.code === 'EEXIST') throw new Error('receipt sink is locked by another writer');
+        throw error;
+      }
+      try {
+        let existing = '';
+        try { existing = await readFile(path, 'utf8'); }
+        catch (error) { if (error?.code !== 'ENOENT') throw error; }
+        if (!initialized && existing.length > 0) throw new Error('non-empty receipt log requires explicit recovery; refusing sequence reset');
+        if (initialized && existing.length > 0) {
+          const lastLine = existing.trimEnd().split('\n').at(-1);
+          const persisted = JSON.parse(lastLine);
+          if (persisted.sequence !== lastSequence || persisted.receipt !== lastReceipt) {
+            throw new Error('receipt log head changed outside this writer');
+          }
+        }
+        if (record.sequence !== lastSequence + 1 || record.previousHash !== lastReceipt) {
+          throw new Error('receipt sequence or previous hash mismatch');
+        }
+        const handle = await open(path, 'a');
+        try { await handle.writeFile(JSON.stringify(record) + '\n', 'utf8'); await handle.sync(); }
+        finally { await handle.close(); }
+        initialized = true;
+        lastSequence = record.sequence;
+        lastReceipt = record.receipt;
+      } finally {
+        await lock.close();
+        await unlink(lockPath).catch(() => {});
+      }
     };
     queue = queue.then(write, write);
     return queue;
