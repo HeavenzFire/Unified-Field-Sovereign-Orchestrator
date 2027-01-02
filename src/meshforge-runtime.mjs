@@ -264,7 +264,7 @@ export function createJsonlLeaseStore(path) {
           branch: lease?.branch ?? null, inputHash: sha256({ leaseId, accountId }),
           outputHash: sha256({ released }), outcome: released ? 'success' : 'denied' });
         if (released) leases.delete(leaseId);
-        return { released, receipt };
+        return { released, lease, receipt };
       }));
     },
   };
