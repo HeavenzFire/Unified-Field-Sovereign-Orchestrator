@@ -186,3 +186,58 @@ test('one available worker slot prevents overlapping instance execution', async 
   assert.equal(mesh.activeInstances, 0);
   assert.equal(mesh.verify().ok, true);
 });
+
+
+test('request IDs bind the complete invocation and reject altered replay parameters', async () => {
+  const { mesh } = await setup();
+  let calls = 0;
+  await mesh.registerTool({ name: 'bound', capability: 'infer', handler: async () => ({ calls: ++calls }) }, 'bound-tool');
+  const args = { requestId: 'bound-request', accountId: 'gpt-A', branch: 'feat/meshforge-swarm-receipts-idle-gating',
+    leaseId: 'lease-A', toolName: 'bound', input: { x: 1 }, cost: 1 };
+  assert.equal((await mesh.runTask(args)).ok, true);
+  const collision = await mesh.runTask({ ...args, cost: 2 });
+  assert.equal(collision.ok, false);
+  assert.match(collision.reason, /collision/);
+  assert.equal(calls, 1);
+});
+
+test('concurrent duplicate request cannot execute the handler twice', async () => {
+  const { mesh } = await setup();
+  let release;
+  let startedResolve;
+  let calls = 0;
+  const started = new Promise((resolve) => { startedResolve = resolve; });
+  const hold = new Promise((resolve) => { release = resolve; });
+  await mesh.registerTool({ name: 'slow-once', capability: 'infer', handler: async () => {
+    calls++;
+    startedResolve();
+    await hold;
+    return { calls };
+  } }, 'slow-once-register');
+  const args = { requestId: 'same-in-flight', accountId: 'gpt-A', branch: 'feat/meshforge-swarm-receipts-idle-gating',
+    leaseId: 'lease-A', toolName: 'slow-once', input: { x: 1 } };
+  const first = mesh.runTask(args);
+  await started;
+  const second = await mesh.runTask(args);
+  assert.equal(second.ok, false);
+  assert.match(second.reason, /in flight/);
+  release();
+  assert.equal((await first).ok, true);
+  assert.equal(calls, 1);
+  assert.equal(mesh.activeInstances, 0);
+  assert.equal(mesh.verify().ok, true);
+});
+
+test('lease admission rejects ref aliases, dot segments and non-string paths', async () => {
+  const { mesh } = await setup();
+  for (const [branch, paths] of [
+    ['refs/heads/main', ['docs/a.md']],
+    ['feat/safe', ['docs/./private.md']],
+    ['feat/safe', ['docs/../private.md']],
+    ['feat/safe', [42]],
+  ]) {
+    const result = await mesh.claimLease({ leaseId: 'invalid-' + Math.random(), accountId: 'gpt-A', branch, paths });
+    assert.equal(result.allowed, false);
+    assert.equal(verifyReceipt(result.receipt), true);
+  }
+});
