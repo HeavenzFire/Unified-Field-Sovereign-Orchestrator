@@ -443,7 +443,12 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
       const tool = tools.get(toolName);
       if (!tool) return reject('unknown tool');
       if (!accounts.get(accountId).capabilities.has(tool.capability)) return reject('capability denied');
-      if (!safeBranch(branch) || !validLease(accountId, branch, leaseId)) return reject('valid non-main branch lease required');
+      if (!safeBranch(branch)) return reject('valid non-main branch lease required');
+      let leaseCheck;
+      try { leaseCheck = await validLease(accountId, branch, leaseId, requestId); }
+      catch (error) { return reject('lease store unavailable: ' + sha256(String(error?.message ?? error))); }
+      if (!leaseCheck.valid) return reject('valid non-main branch lease required', null,
+        { leaseStoreReceipt: leaseCheck.receipt?.receipt ?? null });
       if (!Number.isFinite(cost) || cost <= 0 || budgetUsed + cost > projectBudget) return reject('shared project budget exhausted or invalid');
       if (requiredMemoryMb !== null && (!Number.isFinite(requiredMemoryMb) || requiredMemoryMb < 0)) return reject('invalid memory request');
       inFlight.set(requestId, { accountId, requestHash });
@@ -465,11 +470,13 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
       let startReceipt;
       try {
         startReceipt = await emit({ requestId, kind: 'instance.start', instanceId, accountId, branch, leaseId, toolName,
-          inputHash, outputHash: null, startedAt, finishedAt: new Date().toISOString(), durationMs: 0, capacity, outcome: 'started' });
+          inputHash, outputHash: null, leaseStoreReceipt: leaseCheck.receipt?.receipt ?? null,
+          startedAt, finishedAt: new Date().toISOString(), durationMs: 0, capacity, outcome: 'started' });
         const output = await tool.handler(input, { requestId, instanceId, accountId, branch });
         const outputHash = sha256(output);
         const callReceipt = await emit({ requestId, kind: 'tool.call', instanceId, accountId, branch, leaseId, toolName, capability: tool.capability,
-          inputHash, outputHash, implementationHash: tool.implementationHash, startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)),
+          inputHash, outputHash, implementationHash: tool.implementationHash, leaseStoreReceipt: leaseCheck.receipt?.receipt ?? null,
+          startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)),
           capacity, outcome: 'success' });
         requests.set(requestId, { accountId, requestHash, receipt: callReceipt.receipt });
         const stopReceipt = await emit({ requestId, kind: 'instance.stop', instanceId, accountId, branch, toolName, inputHash, outputHash,
