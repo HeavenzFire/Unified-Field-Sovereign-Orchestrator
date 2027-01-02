@@ -380,13 +380,95 @@ export function createJsonlLeaseStore(path) {
   };
 }
 
+
+// Shared local project budget and request-id ledger. Separate runtimes coordinate through one locked JSONL file.
+export function createJsonlBudgetStore(path, limit) {
+  if (typeof path !== 'string' || !isAbsolute(path) || !Number.isFinite(limit) || limit <= 0) {
+    throw new TypeError('budget store requires an absolute path and finite positive project limit');
+  }
+  let queue = Promise.resolve();
+  const lockPath = path + '.lock';
+  const withState = async (operation) => {
+    await mkdir(dirname(path), { recursive: true });
+    let lock;
+    try { lock = await open(lockPath, 'wx'); }
+    catch (error) {
+      if (error?.code === 'EEXIST') throw new Error('budget store is locked by another writer');
+      throw error;
+    }
+    try {
+      let raw = '';
+      try { raw = await readFile(path, 'utf8'); }
+      catch (error) { if (error?.code !== 'ENOENT') throw error; }
+      const lines = raw.length ? raw.split('\n') : [];
+      if (lines.at(-1) === '') lines.pop();
+      if (lines.some((line) => !line.trim())) throw new Error('blank line in budget ledger');
+      const records = lines.map((line) => JSON.parse(line));
+      const verified = verifyReceiptChain(records);
+      if (!verified.ok) throw new Error('budget ledger integrity failure: ' + verified.reason);
+      if (records.some((record) => record.limit !== limit)) throw new Error('project budget limit mismatch');
+      const used = records.filter((record) => record.kind === 'budget.reserve' && record.outcome === 'success')
+        .reduce((sum, record) => sum + record.cost, 0);
+      const requests = new Map(records.filter((record) => record.kind === 'budget.reserve' && record.requestId)
+        .map((record) => [record.requestId, record]));
+      const append = async (event) => {
+        const record = seal({ sequence: records.length + 1, previousHash: records.at(-1)?.receipt ?? null,
+          eventId: randomUUID(), timestamp: new Date().toISOString(), limit, ...event });
+        const handle = await open(path, 'a');
+        try { await handle.writeFile(JSON.stringify(record) + '\n', 'utf8'); await handle.sync(); }
+        finally { await handle.close(); }
+        records.push(record);
+        return record;
+      };
+      return await operation({ used, requests, append });
+    } finally {
+      await lock.close();
+      await unlink(lockPath).catch(() => {});
+    }
+  };
+  const serialize = (fn) => {
+    const next = queue.then(fn, fn);
+    queue = next.catch(() => {});
+    return next;
+  };
+  return {
+    reserve({ requestId, accountId, requestHash, cost, projectLimit = limit }) {
+      return serialize(() => withState(async (state) => {
+        if (projectLimit !== limit || typeof requestId !== 'string' || !requestId.trim() ||
+            typeof accountId !== 'string' || !accountId || !/^[a-f0-9]{64}$/.test(requestHash ?? '') ||
+            !Number.isFinite(cost) || cost <= 0) throw new Error('invalid shared budget reservation');
+        const prior = state.requests.get(requestId);
+        if (prior) {
+          const same = prior.accountId === accountId && prior.requestHash === requestHash && prior.cost === cost;
+          return { allowed: false, reason: same ? 'duplicate request already reserved' : 'request id collision in shared budget',
+            used: state.used, remaining: limit - state.used, receipt: prior };
+        }
+        const allowed = state.used + cost <= limit;
+        const receipt = await state.append({ requestId, kind: 'budget.reserve', accountId, requestHash, cost,
+          inputHash: sha256({ requestId, accountId, requestHash, cost, limit }),
+          outputHash: sha256({ allowed, used: state.used + (allowed ? cost : 0), remaining: limit - state.used - (allowed ? cost : 0) }),
+          outcome: allowed ? 'success' : 'denied' });
+        return { allowed, reason: allowed ? null : 'shared project budget exhausted', used: state.used + (allowed ? cost : 0),
+          remaining: limit - state.used - (allowed ? cost : 0), receipt };
+      }));
+    },
+    snapshot() {
+      return serialize(() => withState(async (state) => ({ limit, used: state.used, remaining: limit - state.used,
+        head: state.requests.size ? state.requests.values().next().value?.receipt ?? null : null })));
+    },
+    verify() {
+      return serialize(() => withState(async ({ append, ...state }) => ({ ok: true, used: state.used })));
+    },
+  };
+}
+
 const normalizePaths = (paths) => [...new Set(paths.map((p) => p.replaceAll('\\', '/').replace(/^\.\//, '')))].sort();
 const safeBranch = (branch) => typeof branch === 'string' && branch.length <= 200 &&
   /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(branch) && branch !== 'main' && branch !== 'refs/heads/main' &&
   !branch.includes('..') && !branch.includes('//') && !branch.endsWith('/') && !branch.endsWith('.') && !branch.includes('@{');
 const overlaps = (a, b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
 
-export function createMeshForge({ capacityProvider, projectBudget = Infinity, receiptSink = async () => {}, leaseStore: providedLeaseStore = null } = {}) {
+export function createMeshForge({ capacityProvider, projectBudget = Infinity, receiptSink = async () => {}, leaseStore: providedLeaseStore = null, budgetStore: providedBudgetStore = null } = {}) {
   if (typeof capacityProvider !== 'function') throw new TypeError('capacityProvider required');
   if (!(projectBudget > 0)) throw new TypeError('projectBudget must be positive');
   const accounts = new Map(), tools = new Map(), leases = new Map(), receipts = [], requests = new Map(), inFlight = new Map();
@@ -431,6 +513,20 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
     },
   };
   const activeLeaseStore = providedLeaseStore ?? memoryLeaseStore;
+  const memoryBudgetStore = {
+    async reserve({ requestId, accountId, requestHash, cost }) {
+      const allowed = budgetUsed + cost <= projectBudget;
+      if (allowed) budgetUsed += cost;
+      return { allowed, reason: allowed ? null : 'shared project budget exhausted',
+        used: budgetUsed, remaining: projectBudget - budgetUsed, receipt: null };
+    },
+    async snapshot() { return { limit: projectBudget, used: budgetUsed, remaining: projectBudget - budgetUsed }; },
+  };
+  const activeBudgetStore = providedBudgetStore ?? memoryBudgetStore;
+  if (typeof activeBudgetStore.reserve !== 'function' || typeof activeBudgetStore.snapshot !== 'function' ||
+      (providedBudgetStore && providedBudgetStore.limit !== undefined && providedBudgetStore.limit !== projectBudget)) {
+    throw new TypeError('budgetStore must implement reserve and snapshot with the same project limit');
+  }
   if (typeof activeLeaseStore.claim !== 'function' || typeof activeLeaseStore.get !== 'function' || typeof activeLeaseStore.release !== 'function') {
     throw new TypeError('leaseStore must implement claim, get and release');
   }
@@ -559,7 +655,16 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
       catch (error) { return reject('lease store unavailable: ' + sha256(String(error?.message ?? error))); }
       if (!leaseCheck.valid) return reject('valid non-main branch lease required', null,
         { leaseStoreReceipt: leaseCheck.receipt?.receipt ?? null });
-      if (!Number.isFinite(cost) || cost <= 0 || budgetUsed + cost > projectBudget) return reject('shared project budget exhausted or invalid');
+      if (!Number.isFinite(cost) || cost <= 0) return reject('shared project budget exhausted or invalid');
+      let reservation;
+      try { reservation = await activeBudgetStore.reserve({ requestId, accountId, requestHash, cost, projectLimit: projectBudget }); }
+      catch (error) { inFlight.delete(requestId); return reject('shared budget store unavailable: ' + sha256(String(error?.message ?? error))); }
+      budgetUsed = reservation.used;
+      if (!reservation.allowed) {
+        inFlight.delete(requestId);
+        return reject(reservation.reason ?? 'shared project budget exhausted', null,
+          { budgetStoreReceipt: reservation.receipt?.receipt ?? null });
+      }
       if (requiredMemoryMb !== null && (!Number.isFinite(requiredMemoryMb) || requiredMemoryMb < 0)) return reject('invalid memory request');
       inFlight.set(requestId, { accountId, requestHash });
       let capacity;
@@ -573,7 +678,6 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
         inFlight.delete(requestId);
         return reject('capacity gate closed', capacity);
       }
-      budgetUsed += cost;
       activeInstances++;
       activeMemoryMb += needMemory;
       const instanceId = randomUUID();
@@ -581,11 +685,13 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
       try {
         startReceipt = await emit({ requestId, kind: 'instance.start', instanceId, accountId, branch, leaseId, toolName,
           inputHash, outputHash: null, leaseStoreReceipt: leaseCheck.receipt?.receipt ?? null,
+          budgetStoreReceipt: reservation.receipt?.receipt ?? null,
           startedAt, finishedAt: new Date().toISOString(), durationMs: 0, capacity, outcome: 'started' });
         const output = await tool.handler(input, { requestId, instanceId, accountId, branch });
         const outputHash = sha256(output);
         const callReceipt = await emit({ requestId, kind: 'tool.call', instanceId, accountId, branch, leaseId, toolName, capability: tool.capability,
           inputHash, outputHash, implementationHash: tool.implementationHash, leaseStoreReceipt: leaseCheck.receipt?.receipt ?? null,
+          budgetStoreReceipt: reservation.receipt?.receipt ?? null,
           startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)),
           capacity, outcome: 'success' });
         requests.set(requestId, { accountId, requestHash, receipt: callReceipt.receipt });
@@ -596,6 +702,7 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
         const message = String(error?.message ?? error), errorHash = sha256(message);
         const failure = await emit({ requestId, kind: 'tool.call', instanceId, accountId, branch, leaseId, toolName, capability: tool.capability,
           inputHash, outputHash: null, implementationHash: tool.implementationHash, leaseStoreReceipt: leaseCheck.receipt?.receipt ?? null,
+          budgetStoreReceipt: reservation.receipt?.receipt ?? null,
           startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)),
           capacity, outcome: 'error', errorHash });
         const stopReceipt = await emit({ requestId, kind: 'instance.stop', instanceId, accountId, branch, toolName, inputHash, outputHash: null,
@@ -662,6 +769,11 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
       const startedAt = new Date().toISOString(), timer = performance.now();
       return emit({ requestId, kind: 'performance.sample', phase, inputHash: sha256({ phase, metrics }), outputHash: sha256(metrics),
         startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)), metrics, outcome: 'measured' });
+    },
+    async budgetSnapshot() {
+      const snapshot = await activeBudgetStore.snapshot();
+      budgetUsed = snapshot.used;
+      return snapshot;
     },
     idleState() { return { idle: activeInstances === 0 && activeMemoryMb === 0, activeInstances, activeMemoryMb, persistentWorkers: 0 }; },
     verify() { return verifyReceiptChain(receipts); },
