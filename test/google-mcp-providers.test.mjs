@@ -31,7 +31,7 @@ test("Firebase MCP uses the documented local stdio command and a pinned version"
   });
 });
 
-test("MCP Toolbox requires an explicit tools.yaml path", () => {
+test("MCP Toolbox requires an explicit tools.yaml path and uses HTTP transport", () => {
   assert.throws(
     () => buildGoogleMcpServerConfig("mcp-toolbox"),
     /toolboxConfigPath is required/,
@@ -42,7 +42,8 @@ test("MCP Toolbox requires an explicit tools.yaml path", () => {
   assert.deepEqual(config, {
     command: "npx",
     args: ["--yes", "@toolbox-sdk/server@1.21.0", "--config", "integrations/google/toolbox/tools.yaml"],
-    transport: "stdio",
+    transport: "http",
+    endpoint: "http://127.0.0.1:5000/mcp",
   });
 });
 
