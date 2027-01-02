@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  createMeshForge, createJsonlSink, verifyReceipt, verifyReceiptChain, compareResourceSamples, createStdioMcpTool, sha256,
+  createMeshForge, createJsonlSink, verifyReceipt, verifyReceiptChain, compareResourceSamples, createStdioMcpTool, sha256, createJsonlLeaseStore,
 } from '../src/meshforge-runtime.mjs';
 
 const capacity = () => ({ freeRamMb: 4096, workerSlots: 1, reserveRamMb: 256, otherSessionActive: false });
@@ -324,4 +324,35 @@ test('zero capacity denies before spawning any MCP subprocess', async (t) => {
   assert.match(result.reason, /capacity gate/);
   assert.equal(adapter.activeProcesses, 0);
   assert.equal(mesh.idleState().idle, true);
+});
+
+
+test('JSONL lease store coordinates independent MeshForge runtimes and survives restart', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'meshforge-shared-leases-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const leasePath = join(dir, 'leases.jsonl');
+  const branch = 'feat/meshforge-swarm-receipts-idle-gating';
+  const meshA = createMeshForge({ capacityProvider: capacity, leaseStore: createJsonlLeaseStore(leasePath) });
+  const meshB = createMeshForge({ capacityProvider: capacity, leaseStore: createJsonlLeaseStore(leasePath) });
+  await meshA.registerAccount({ id: 'principal-A', capabilities: ['read'] }, 'lease-account-A');
+  await meshB.registerAccount({ id: 'principal-B', capabilities: ['read'] }, 'lease-account-B');
+  const first = await meshA.claimLease({ leaseId: 'shared-A', accountId: 'principal-A', branch,
+    paths: ['src/shared.mjs'] }, 'shared-claim-A');
+  assert.equal(first.allowed, true);
+  assert.ok(first.storeReceipt?.receipt);
+  const conflict = await meshB.claimLease({ leaseId: 'shared-B', accountId: 'principal-B', branch,
+    paths: ['src/shared.mjs/nested'] }, 'shared-claim-B');
+  assert.equal(conflict.allowed, false);
+  assert.ok(conflict.storeReceipt?.receipt);
+  const released = await meshA.releaseLease('shared-A', 'principal-A', 'shared-release-A');
+  assert.equal(released.released, true);
+  const second = await meshB.claimLease({ leaseId: 'shared-B', accountId: 'principal-B', branch,
+    paths: ['src/shared.mjs/nested'] }, 'shared-claim-B-retry');
+  assert.equal(second.allowed, true);
+  const restartedStore = createJsonlLeaseStore(leasePath);
+  const recovered = await restartedStore.get('shared-B', 'shared-recovery-check');
+  assert.equal(recovered.lease.accountId, 'principal-B');
+  const rows = (await readFile(leasePath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(verifyReceiptChain(rows).ok, true);
+  assert.ok(rows.some((row) => row.kind === 'lease.check'));
 });
