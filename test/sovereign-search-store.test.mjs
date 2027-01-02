@@ -14,3 +14,13 @@ test('receipt chain detects modifications',async t=>{const{root,store}=await fix
 test('corrupt receipt ledger prevents reopening',async t=>{const{root,store}=await fixture(t);await store.ingestText({title:'Receipt',text:'ledger tamper test'});const p=path.join(root,'receipts.jsonl'),raw=await readFile(p,'utf8');await writeFile(p,raw.replace('"action":"ingest"','"action":"erase"'));await assert.rejects(()=>SovereignSearchStore.open(root),/receipt ledger integrity failure/);});
 test('parallel ingests serialize without losing entries',async t=>{const{store}=await fixture(t),results=await Promise.all(Array.from({length:12},(_,i)=>store.ingestText({title:'Doc '+i,text:'independent content record number '+i})));assert.equal(new Set(results.map(r=>r.id)).size,12);assert.equal((await store.listDocuments({limit:20})).length,12);});
 test('verify reports content and receipt integrity',async t=>{const{store}=await fixture(t);await store.ingestText({title:'Check',text:'integrity check'});const result=await store.verify();assert.equal(result.ok,true);assert.equal(result.documents,1);});
+
+test('index metadata path traversal and symlinked object storage are rejected', async (t) => {
+  const { root, store } = await fixture(t);
+  await store.ingestText({ title: 'Valid', text: 'valid document metadata' });
+  const indexPath = path.join(root, 'index.json');
+  const index = JSON.parse(await readFile(indexPath, 'utf8'));
+  index.documents[0].id = '../outside';
+  await writeFile(indexPath, JSON.stringify(index));
+  await assert.rejects(() => SovereignSearchStore.open(root), /malformed sovereign document metadata/);
+});

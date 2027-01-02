@@ -10,7 +10,8 @@ Status: implemented local-only lexical retrieval service. It is not a web search
 - Append-only JSONL receipts chained by SHA-256; startup rejects a corrupt chain.
 - Content hashes are rechecked during search and retrieval.
 - No network access, API keys, billing, external fetch, telemetry, or package dependencies.
-- Duplicate content is deduplicated. There is intentionally no delete tool in this first version.
+- Duplicate content is deduplicated. The initial corpus is bounded to 2,000 documents and 64 MiB total; each document is capped at 512 KiB. There is intentionally no delete tool in this first version.
+- Search holds only per-document term-frequency metadata in memory, then rereads the top results for snippets; it does not retain the full corpus in RAM.
 
 ## Run
 Use Node.js 20 or newer. Choose a local absolute path outside the repository.
