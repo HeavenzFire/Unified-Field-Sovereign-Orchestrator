@@ -13,6 +13,7 @@ test('runtime allows only explicit stdio provider and absolute executable', () =
 test('secret-bearing environment names are rejected', () => {
  const result = validateGoogleMcpRuntimeConfig({ ...config(), env: { FIREBASE_TOKEN: 'placeholder' } });
  assert.equal(result.ok, false);
+ assert.equal(validateGoogleMcpRuntimeConfig({ ...config(), env: { FIREBASE_CONFIG: '{}' } }).ok, false);
 });
 test('stdio initialize, tools/list and tools/call round-trip through spawned child', async (t) => {
  const client = createGoogleMcpClient(config(), { timeoutMs: 3000 }); t.after(() => client.stop());

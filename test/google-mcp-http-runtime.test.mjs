@@ -11,7 +11,7 @@ async function startFixture(t) {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const message = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    seen.push({ message, session: req.headers['mcp-session-id'] ?? null });
+    seen.push({ message, session: req.headers['mcp-session-id'] ?? null, protocol: req.headers['mcp-protocol-version'] ?? null });
     if (message.method === 'notifications/initialized') {
       res.writeHead(202); return res.end();
     }
@@ -44,5 +44,7 @@ test('HTTP initialize, session propagation, tools/list and tools/call round-trip
   assert.equal(result.content[0].text, 'select 1');
   assert.equal(fixture.seen[1].session, 'fixture-session');
   assert.equal(fixture.seen[2].session, 'fixture-session');
+  assert.equal(fixture.seen[1].protocol, '2024-11-05');
+  assert.equal(fixture.seen[2].protocol, '2024-11-05');
   assert.equal((await client.stop()).state, 'stopped');
 });

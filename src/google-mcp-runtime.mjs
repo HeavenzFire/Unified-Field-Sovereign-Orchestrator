@@ -4,6 +4,7 @@ import { getGoogleMcpProvider } from './google-mcp-providers.mjs';
 const PROTOCOL_VERSION = '2024-11-05';
 const MAX_LINE_BYTES = 1024 * 1024;
 const SECRET_ENV_NAME = /(TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL|AUTH)/i;
+const ALLOWED_EXTRA_ENV = new Set(['NODE_ENV', 'GOOGLE_CLOUD_PROJECT', 'GCLOUD_PROJECT', 'FIREBASE_PROJECT']);
 
 export function validateGoogleMcpRuntimeConfig(config) {
   const errors = [];
@@ -17,7 +18,7 @@ export function validateGoogleMcpRuntimeConfig(config) {
   if (config?.env !== undefined) {
     if (!config.env || typeof config.env !== 'object' || Array.isArray(config.env)) errors.push('env must be a key/value object');
     else for (const [key, value] of Object.entries(config.env)) {
-      if (!/^[A-Z_][A-Z0-9_]*$/i.test(key) || SECRET_ENV_NAME.test(key)) errors.push('environment variable name is not allowed');
+      if (!/^[A-Z_][A-Z0-9_]*$/i.test(key) || SECRET_ENV_NAME.test(key) || !ALLOWED_EXTRA_ENV.has(key)) errors.push('environment variable name is not allowed');
       if (typeof value !== 'string') errors.push('environment values must be strings');
     }
   }
@@ -187,6 +188,7 @@ export class GoogleMcpHttpClient {
     if (this.#stopped) throw new Error('MCP HTTP client is stopped');
     const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
     if (this.#sessionId) headers['mcp-session-id'] = this.#sessionId;
+    if (this.#initialized) headers['mcp-protocol-version'] = PROTOCOL_VERSION;
     const response = await fetch(this.endpoint, {
       method: 'POST', headers, body: JSON.stringify(message),
       signal: AbortSignal.timeout(this.timeoutMs),
@@ -204,9 +206,11 @@ export class GoogleMcpHttpClient {
   async start() {
     if (this.#started) return this.status;
     if (this.#stopped) throw new Error('MCP HTTP client is stopped and cannot be restarted');
-    await this.#send({ jsonrpc: '2.0', id: this.#nextId++, method: 'initialize',
+    const initialized = await this.#send({ jsonrpc: '2.0', id: this.#nextId++, method: 'initialize',
       params: { protocolVersion: PROTOCOL_VERSION, capabilities: {},
         clientInfo: { name: 'HeavenzFire-Google-MCP-Bridge', version: '0.1.0' } } });
+    if (initialized?.protocolVersion !== PROTOCOL_VERSION) throw new Error('MCP server selected an unsupported protocol version');
+    this.#initialized = true;
     await this.#send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} });
     this.#started = true;
     return this.status;
@@ -226,7 +230,7 @@ export class GoogleMcpHttpClient {
     return this.#send({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
   }
   async stop() {
-    this.#stopped = true; this.#sessionId = null; this.#started = false;
+    this.#stopped = true; this.#sessionId = null; this.#started = false; this.#initialized = false;
     return this.status;
   }
 }
