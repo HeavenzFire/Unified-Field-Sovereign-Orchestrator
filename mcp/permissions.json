@@ -1,12 +1,86 @@
 {
   "default": "deny",
-  "branchGuard": { "writeBranchesNot": ["main"] },
+  "branchGuard": {
+    "writeBranchesNot": [
+      "main"
+    ]
+  },
   "vetoPrecedence": "safety.veto overrides any allow",
-  "secrets": { "GEMINI_API_KEY": "missing-owner-provisioned-only" },
+  "secrets": {
+    "GEMINI_API_KEY": "missing-owner-provisioned-only"
+  },
   "roles": {
-    "reader": ["identity.identify", "memory.recall", "reasoning.verify", "tools.inspect", "perception.observe", "perception.classify", "action.report", "mcp-bridge.audit"],
-    "planner": ["identity.identify", "memory.recall", "reasoning.infer", "reasoning.verify", "planning.plan", "planning.sequence", "perception.observe", "perception.classify", "safety.guard", "mcp-bridge.route", "mcp-bridge.handoff"],
-    "executor": ["identity.attest", "memory.store", "tools.invoke", "action.execute", "action.report", "safety.guard", "learning.adapt", "learning.distill", "mcp-bridge.route", "mcp-bridge.handoff"],
-    "auditor": ["identity.identify", "reasoning.verify", "tools.inspect", "action.report", "safety.guard", "safety.veto", "mcp-bridge.audit"]
+    "reader": [
+      "identity.identify",
+      "memory.recall",
+      "reasoning.verify",
+      "tools.inspect",
+      "perception.observe",
+      "perception.classify",
+      "action.report",
+      "mcp-bridge.audit"
+    ],
+    "planner": [
+      "identity.identify",
+      "memory.recall",
+      "reasoning.infer",
+      "reasoning.verify",
+      "planning.plan",
+      "planning.sequence",
+      "perception.observe",
+      "perception.classify",
+      "safety.guard",
+      "mcp-bridge.route",
+      "mcp-bridge.handoff"
+    ],
+    "executor": [
+      "identity.attest",
+      "memory.store",
+      "tools.invoke",
+      "action.execute",
+      "action.report",
+      "safety.guard",
+      "learning.adapt",
+      "learning.distill",
+      "mcp-bridge.route",
+      "mcp-bridge.handoff"
+    ],
+    "auditor": [
+      "identity.identify",
+      "reasoning.verify",
+      "tools.inspect",
+      "action.report",
+      "safety.guard",
+      "safety.veto",
+      "mcp-bridge.audit"
+    ]
+  },
+  "browser": {
+    "default": "deny",
+    "maxTabs": 1,
+    "providers": {
+      "ownMCP": {
+        "reader": [
+          "search",
+          "fetch"
+        ],
+        "auditor": [
+          "search",
+          "fetch",
+          "verify"
+        ]
+      },
+      "tinyfish": {
+        "reader": [],
+        "auditor": []
+      }
+    },
+    "tinyfishRequires": "explicit-owner-opt-in;existing-user-auth;no-secret-storage",
+    "sideEffects": [
+      "no-form-submit",
+      "no-login",
+      "no-purchase",
+      "no-background-runs"
+    ]
   }
 }
