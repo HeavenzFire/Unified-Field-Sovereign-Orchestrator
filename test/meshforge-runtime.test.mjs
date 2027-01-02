@@ -471,3 +471,86 @@ test('HTTP MCP adapter rejects non-loopback endpoints before any network activit
   assert.throws(() => createHttpMcpTool({ endpoint: 'https://example.com/mcp', serverCodeHash: sha256('x') }), /loopback/);
   assert.throws(() => createHttpMcpTool({ endpoint: 'http://127.0.0.1:18888/mcp?token=leak', serverCodeHash: sha256('x') }), /loopback/);
 });
+
+
+test('concurrent principals cannot overspend the shared project budget', async () => {
+  const { mesh } = await setup({ projectBudget: 1 });
+  const base = { branch: 'feat/meshforge-swarm-receipts-idle-gating', toolName: 'infer',
+    input: { choice: 'single-budget', score: 1 }, cost: 1 };
+  const results = await Promise.all([
+    mesh.runTask({ ...base, requestId: 'budget-race-A', accountId: 'gpt-A', leaseId: 'lease-A' }),
+    mesh.runTask({ ...base, requestId: 'budget-race-B', accountId: 'gpt-B', leaseId: 'lease-B' }),
+  ]);
+  assert.equal(results.filter((result) => result.ok).length, 1);
+  assert.equal(results.filter((result) => !result.ok).length, 1);
+  assert.match(results.find((result) => !result.ok).reason, /budget/);
+  assert.deepEqual(mesh.budget, { limit: 1, used: 1, remaining: 0 });
+});
+
+test('same request ID is reserved before asynchronous lease validation', async () => {
+  let releaseLeaseRead;
+  let markLeaseReadStarted;
+  const leaseReadStarted = new Promise((resolve) => { markLeaseReadStarted = resolve; });
+  const leaseReadGate = new Promise((resolve) => { releaseLeaseRead = resolve; });
+  let leaseReads = 0;
+  let handlerCalls = 0;
+  const branch = 'feat/meshforge-swarm-receipts-idle-gating';
+  const leaseStore = {
+    async claim() { return { allowed: true, receipt: null }; },
+    async get(leaseId) {
+      leaseReads++;
+      if (leaseReads === 1) {
+        markLeaseReadStarted();
+        await leaseReadGate;
+      }
+      return { lease: { leaseId, accountId: 'gpt-A', branch, expiresAt: Date.now() + 60000 }, receipt: null };
+    },
+    async release() { return { released: true, lease: null, receipt: null }; },
+  };
+  const mesh = createMeshForge({ capacityProvider: capacity, projectBudget: 5, leaseStore });
+  await mesh.registerAccount({ id: 'gpt-A', capabilities: ['infer'] }, 'race-account');
+  await mesh.registerTool({ name: 'race-tool', capability: 'infer',
+    handler: async () => ({ calls: ++handlerCalls }) }, 'race-tool-register');
+  const args = { requestId: 'lease-await-duplicate', accountId: 'gpt-A', branch,
+    leaseId: 'race-lease', toolName: 'race-tool', input: { once: true } };
+  const first = mesh.runTask(args);
+  await leaseReadStarted;
+  const second = await mesh.runTask(args);
+  releaseLeaseRead();
+  const firstResult = await first;
+  assert.equal(second.ok, false);
+  assert.match(second.reason, /in flight/);
+  assert.equal(leaseReads, 1);
+  assert.equal(firstResult.ok, true);
+  assert.equal(handlerCalls, 1);
+});
+
+test('budget reservation is rolled back when capacity admission fails', async () => {
+  const deniedCapacity = async () => ({
+    freeRamMb: 1024, workerSlots: 0, reserveRamMb: 256, otherSessionActive: false,
+  });
+  const { mesh } = await setup({ projectBudget: 3, capacityProvider: deniedCapacity });
+  const result = await mesh.runTask({
+    requestId: 'capacity-budget-rollback', accountId: 'gpt-A',
+    branch: 'feat/meshforge-swarm-receipts-idle-gating', leaseId: 'lease-A',
+    toolName: 'infer', input: { choice: 'denied', score: 1 }, cost: 2,
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /capacity gate/);
+  assert.deepEqual(mesh.budget, { limit: 3, used: 0, remaining: 3 });
+});
+
+test('negative RAM reserve fails closed', async () => {
+  const negativeReserve = async () => ({
+    freeRamMb: 4096, workerSlots: 1, reserveRamMb: -1, otherSessionActive: false,
+  });
+  const { mesh } = await setup({ projectBudget: 3, capacityProvider: negativeReserve });
+  const result = await mesh.runTask({
+    requestId: 'negative-reserve', accountId: 'gpt-A',
+    branch: 'feat/meshforge-swarm-receipts-idle-gating', leaseId: 'lease-A',
+    toolName: 'infer', input: { choice: 'denied', score: 1 },
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /capacity gate/);
+  assert.equal(mesh.budget.used, 0);
+});
