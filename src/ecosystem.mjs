@@ -1,35 +1,24 @@
 // Psi_ecosystem -> 1 field: all 10 silos as one vector field, math only.
-// Continuous build/refine: iterate drift minimization until convergence.
-// Quota lawful: quotas are respected, never evaded; backoff, do not bypass.
-import { PIPELINE, drift, minimizeDrift, makeReceipt, verifyReceipt } from './mcp-bridge-silos.mjs';
+// Hardened: quota NaN-proof + epoch reset, backoff validated, field sealed.
+import { PIPELINE, drift, minimizeDrift, makeReceipt, verifyReceipt, hash, canonical } from './mcp-bridge-silos.mjs';
 import { assertBranch } from './swarm.mjs';
 
 const round = (x) => Number(x.toFixed(12));
-
-// One field: { siloId: vector } for every silo in the pipeline.
 export function createField(dim = 2, fill = 0) {
   return Object.fromEntries(PIPELINE.map((id) => [id, Array(dim).fill(fill)]));
 }
-
-// Field drift: RMS over all silos of per-silo RMS drift. One number.
 export function fieldDrift(field, baseline) {
   const per = PIPELINE.map((id) => drift(field[id], baseline[id]));
   return Math.sqrt(per.reduce((a, d) => a + d ** 2, 0) / per.length);
 }
-
-// Coherence in (0,1]: 1 at baseline, decays with drift. Math only.
 export const coherence = (field, baseline) => 1 / (1 + fieldDrift(field, baseline));
-
-// Refine ALL silos one step toward baseline; drift scales by (1-alpha).
 export function refineAllSilos(field, baseline, alpha = 0.5) {
   const next = Object.fromEntries(PIPELINE.map((id) => [id, minimizeDrift(field[id], baseline[id], alpha)]));
   return { field: next, driftBefore: fieldDrift(field, baseline), driftAfter: fieldDrift(next, baseline) };
 }
-
-// Continuous build/refine: iterate until drift <= epsilon or maxSteps.
-// History is strictly decreasing while drift > 0 (alpha in (0,1)).
 export function refineContinuously(field, baseline, { alpha = 0.5, epsilon = 1e-6, maxSteps = 100 } = {}) {
   if (!(alpha > 0 && alpha < 1)) throw new Error('alpha must be in (0,1)');
+  if (!(epsilon > 0) || !Number.isInteger(maxSteps) || maxSteps < 0) throw new Error('bad epsilon/maxSteps');
   let current = field;
   const history = [fieldDrift(current, baseline)];
   while (history.at(-1) > epsilon && history.length - 1 < maxSteps) {
@@ -38,44 +27,42 @@ export function refineContinuously(field, baseline, { alpha = 0.5, epsilon = 1e-
   }
   return { field: current, history, steps: history.length - 1, converged: history.at(-1) <= epsilon };
 }
-
-// Quota lawful: a hard budget. consume() refuses past the limit;
-// lawfulBackoff() says how long to wait. No evasion path exists here.
+// Quota lawful: hard budget, NaN-proof. reset(epoch) only advances epoch;
+// same/older epoch never refills a spent budget.
 export function createQuota(limit) {
-  if (!(limit > 0)) throw new Error('quota limit must be positive');
-  let used = 0;
+  if (!Number.isFinite(limit) || limit <= 0) throw new Error('quota limit must be positive finite');
+  let used = 0; let epoch = 0;
   return {
     get used() { return used; },
     get remaining() { return limit - used; },
+    get epoch() { return epoch; },
     consume(n = 1) {
-      if (n < 0 || used + n > limit) return false;
+      if (!Number.isFinite(n) || n < 0 || used + n > limit) return false;
       used += n; return true;
     },
-    reset() { used = 0; },
+    reset(nextEpoch) {
+      if (!Number.isInteger(nextEpoch) || nextEpoch <= epoch) return false;
+      epoch = nextEpoch; used = 0; return true;
+    },
   };
 }
-
-export const lawfulBackoffMs = (attempt, baseMs = 1000, capMs = 60000) =>
-  Math.min(capMs, baseMs * 2 ** Math.max(0, attempt));
-
-// One ecosystem step, sealed into a receipt chain (prev receipt included).
+export function lawfulBackoffMs(attempt, baseMs = 1000, capMs = 60000) {
+  if (!Number.isFinite(attempt) || attempt < 0) throw new Error('attempt must be finite >= 0');
+  if (!Number.isFinite(baseMs) || baseMs <= 0 || !Number.isFinite(capMs) || capMs < baseMs) throw new Error('bad base/cap');
+  return Math.min(capMs, baseMs * 2 ** Math.floor(attempt));
+}
 export function ecosystemStep({ field, baseline, branch, prevReceipt = null, alpha = 0.5 }) {
   assertBranch(branch);
   const { field: next, driftBefore, driftAfter } = refineAllSilos(field, baseline, alpha);
   const record = makeReceipt({
     spec: 'Psi_ecosystem->1 field;continuous build/refine all silos;math-only;100gate;receipts;branch!=main;quota lawful',
-    branch,
-    silos: PIPELINE.length,
-    driftBefore: round(driftBefore),
-    driftAfter: round(driftAfter),
-    coherence: round(coherence(next, baseline)),
-    prevReceipt,
+    branch, silos: PIPELINE.length,
+    fieldHash: hash(canonical(next)),
+    driftBefore: round(driftBefore), driftAfter: round(driftAfter),
+    coherence: round(coherence(next, baseline)), prevReceipt,
   });
   return { field: next, record };
 }
-
-// 100gate for the ecosystem: 100 seeded fields must all converge,
-// keep a verifiable receipt chain, and never exceed quota.
 const mulberry32 = (seed) => () => {
   seed = (seed + 0x6d2b79f5) >>> 0;
   let t = seed;
@@ -83,7 +70,6 @@ const mulberry32 = (seed) => () => {
   t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
-
 export function ecosystemGate100(seed = 7) {
   const rand = mulberry32(seed);
   let passed = 0;
