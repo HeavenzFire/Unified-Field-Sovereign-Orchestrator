@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createBrowseRouter } from '../src/browse-router.mjs';
+import { createBrowseRouter, verifyBrowseReceipt } from '../src/browse-router.mjs';
 
 const own = {
   search: async () => ({ results: [{ url: 'https://example.org/a' }, { url: 'https://example.org/b' }] }),
@@ -27,12 +27,16 @@ test('TinyFish is not called unless explicitly enabled', async () => {
 });
 
 test('explicit TinyFish opt-in cross-checks sequentially', async () => {
-  let calls = 0;
-  const tinyfish = { callTool: async (name) => { calls++; assert.equal(name, 'search'); return { results: [{ url: 'https://example.org/c' }] }; } };
+  const calls = [];
+  const tinyfish = { callTool: async (name) => { calls.push(name); return name === 'search' ? { results: [{ url: 'https://example.org/c' }] } : { pages: [{ url: 'https://example.org/c', text: 'tinyfish source' }] }; } };
   const r = createBrowseRouter({ ownMcp: own, tinyfish, muse, allowTinyFish: true });
   const out = await r.run({ query: 'test' });
-  assert.equal(calls, 1);
+  assert.deepEqual(calls, ['search', 'fetch_content']);
   assert.deepEqual(out.receipt.providers, ['ownMCP', 'TinyFish']);
+  assert.equal(verifyBrowseReceipt(out.receipt), true);
+  const next = await r.run({ query: 'second' });
+  assert.equal(next.receipt.prevReceipt, out.receipt.receipt);
+  assert.equal(verifyBrowseReceipt(next.receipt), true);
 });
 
 test('missing independent Muse verification abstains', async () => {
@@ -58,3 +62,5 @@ test('hard one-tab ceiling and concurrent call rejection', async () => {
 test('rejects configurations above one tab', () => {
   assert.throws(() => createBrowseRouter({ ownMcp: own, muse, maxTabs: 2 }), /one tab/);
 });
+
+test('receipt tampering is detected', async () => { const r = createBrowseRouter({ ownMcp: own, muse }); const out = await r.run({ query: 'tamper' }); assert.equal(verifyBrowseReceipt({ ...out.receipt, museVerdict: '-1' }), false); });
