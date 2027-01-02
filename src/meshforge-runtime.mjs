@@ -554,26 +554,42 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
       if (!tool) return reject('unknown tool');
       if (!accounts.get(accountId).capabilities.has(tool.capability)) return reject('capability denied');
       if (!safeBranch(branch)) return reject('valid non-main branch lease required');
-      let leaseCheck;
-      try { leaseCheck = await validLease(accountId, branch, leaseId, requestId); }
-      catch (error) { return reject('lease store unavailable: ' + sha256(String(error?.message ?? error))); }
-      if (!leaseCheck.valid) return reject('valid non-main branch lease required', null,
-        { leaseStoreReceipt: leaseCheck.receipt?.receipt ?? null });
       if (!Number.isFinite(cost) || cost <= 0 || budgetUsed + cost > projectBudget) return reject('shared project budget exhausted or invalid');
       if (requiredMemoryMb !== null && (!Number.isFinite(requiredMemoryMb) || requiredMemoryMb < 0)) return reject('invalid memory request');
+
+      // Reserve budget and request identity before the first await. Otherwise concurrent
+      // requests can both pass the same budget check or execute the same request ID.
       inFlight.set(requestId, { accountId, requestHash });
+      budgetUsed += cost;
+      let leaseCheck;
+      try { leaseCheck = await validLease(accountId, branch, leaseId, requestId); }
+      catch (error) {
+        budgetUsed -= cost;
+        inFlight.delete(requestId);
+        return reject('lease store unavailable: ' + sha256(String(error?.message ?? error)));
+      }
+      if (!leaseCheck.valid) {
+        budgetUsed -= cost;
+        inFlight.delete(requestId);
+        return reject('valid non-main branch lease required', null,
+          { leaseStoreReceipt: leaseCheck.receipt?.receipt ?? null });
+      }
       let capacity;
       try { capacity = await capacityProvider(); }
-      catch (error) { inFlight.delete(requestId); return reject('capacity provider failed: ' + sha256(String(error?.message ?? error))); }
+      catch (error) {
+        budgetUsed -= cost;
+        inFlight.delete(requestId);
+        return reject('capacity provider failed: ' + sha256(String(error?.message ?? error)));
+      }
       const needMemory = requiredMemoryMb ?? tool.requiredMemoryMb;
       const capacityValid = capacity && Number.isFinite(capacity.freeRamMb) && Number.isInteger(capacity.workerSlots) && capacity.workerSlots >= 0 &&
-        Number.isFinite(capacity.reserveRamMb ?? 0) && capacity.otherSessionActive === false;
+        Number.isFinite(capacity.reserveRamMb ?? 0) && capacity.reserveRamMb >= 0 && capacity.otherSessionActive === false;
       if (!capacityValid || capacity.workerSlots - activeInstances < 1 ||
         capacity.freeRamMb - activeMemoryMb < needMemory + (capacity.reserveRamMb ?? 0)) {
+        budgetUsed -= cost;
         inFlight.delete(requestId);
         return reject('capacity gate closed', capacity);
       }
-      budgetUsed += cost;
       activeInstances++;
       activeMemoryMb += needMemory;
       const instanceId = randomUUID();
