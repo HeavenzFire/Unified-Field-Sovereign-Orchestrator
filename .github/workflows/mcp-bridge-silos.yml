@@ -5,6 +5,8 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   silos:
     if: github.ref_name != 'main'
@@ -14,8 +16,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: 28/28 silo tests + swarm tests
-        run: node --test test/mcp-bridge-silos.test.mjs test/swarm.test.mjs
-      - name: receipt + 100gate
+      - name: branch != main
+        run: test "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}" != main
+      - name: silo 28 + swarm 12 + ecosystem 10 tests
+        run: node --test test/mcp-bridge-silos.test.mjs test/swarm.test.mjs test/ecosystem.test.mjs
+      - name: compound receipt + 100gates (drift -> 0, outlier -> seed)
         run: |
-          node --input-type=module -e "import { makeReceipt, verifyReceipt } from './src/mcp-bridge-silos.mjs'; import { gate100 } from './src/swarm.mjs'; const gate = gate100(42); const r = makeReceipt({ spec: 'Psi_UF;9+1 silos;28/28;Psi_swarm;Sigma(inference engines)->1;chi_unseen;drift(math)->min;100gate;branch!=main;abilities->next', repo: 'HeavenzFire/Unified-Field-Sovereign-Orchestrator', branch: 'feat/mcp-bridge-silos', silos: 10, tests: '28/28+12', gate }); console.log(JSON.stringify(r)); if (!verifyReceipt(r) || !gate.gate) process.exit(1);"
+          node --input-type=module -e "import { makeReceipt, verifyReceipt } from './src/mcp-bridge-silos.mjs'; import { gate100 } from './src/swarm.mjs'; import { ecosystemGate100, createField, refineContinuously, fieldDrift } from './src/ecosystem.mjs'; const swarmGate = gate100(42); const ecoGate = ecosystemGate100(7); const base = createField(2, 0); const field = Object.fromEntries(Object.keys(base).map((id, i) => [id, [i - 5, 5 - i]])); const refined = refineContinuously(field, base, { epsilon: 1e-9 }); const r1 = makeReceipt({ spec: 'Psi_UF;9+1 silos;28/28', branch: 'feat/mcp-bridge-silos', silos: 10 }); const r2 = makeReceipt({ spec: 'Psi_swarm;Sigma(inference engines)->1;chi_unseen;100gate', branch: 'feat/mcp-bridge-silos', gate: swarmGate, prevReceipt: r1.receipt }); const r3 = makeReceipt({ spec: 'Psi_ecosystem->1 field;continuous;math-only;100gate;quota lawful;Sigma receipts->compound;chi_outlier->seed;drift->0', branch: 'feat/mcp-bridge-silos', gate: ecoGate, driftFinal: Number(fieldDrift(refined.field, base).toFixed(12)), prevReceipt: r2.receipt }); console.log(JSON.stringify({ r1, r2, r3 })); if (![r1, r2, r3].every(verifyReceipt) || !swarmGate.gate || !ecoGate.gate || !refined.converged) process.exit(1);"
