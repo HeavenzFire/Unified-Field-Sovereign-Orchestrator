@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { unifyEngines } from './swarm.mjs';
 
 export function canonical(value) {
   if (value === null || ['string', 'boolean'].includes(typeof value)) return JSON.stringify(value);
@@ -85,10 +86,10 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
     const lease = leases.get(leaseId);
     return Boolean(lease && lease.accountId === accountId && lease.branch === branch && lease.expiresAt > Date.now());
   }
-  function leaseConflict(accountId, branch, paths) {
+  function leaseConflict(branch, paths, exceptLeaseId = null) {
     const now = Date.now();
     for (const lease of leases.values()) {
-      if (lease.expiresAt > now && lease.branch === branch && lease.accountId !== accountId &&
+      if (lease.leaseId !== exceptLeaseId && lease.expiresAt > now && lease.branch === branch &&
         lease.paths.some((held) => paths.some((requested) => overlaps(held, requested)))) return true;
     }
     return false;
@@ -107,7 +108,7 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
     accountTopology: topology,
     async registerAccount({ id, capabilities = [] }, requestId = randomUUID()) {
       const started = new Date().toISOString(), timer = performance.now();
-      if (!id || accounts.has(id)) throw new Error('principal id missing or duplicate');
+      if (!id || accounts.has(id)) {\n        const reason = 'principal id missing or duplicate';\n        const receipt = await emit({ requestId, kind: 'account.register', accountId: id ?? null, inputHash: sha256({ id, capabilities }), outputHash: null, startedAt: started, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)), outcome: 'denied', errorHash: sha256(reason) });\n        return { ok: false, reason, receipt };\n      }
       const view = { id, capabilities: [...new Set(capabilities)].sort() };
       accounts.set(id, { id, capabilities: new Set(view.capabilities) });
       try {
@@ -206,14 +207,14 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
         activeMemoryMb -= needMemory;
       }
     },
-    async recordPerformance({ requestId = randomUUID(), phase, metrics }) {
+    async snapshotAccounts(requestId = randomUUID()) {\n      const startedAt = new Date().toISOString(), timer = performance.now(), snapshot = topology();\n      const receipt = await emit({ requestId, kind: 'account.topology', inputHash: sha256({ request: 'snapshot' }), outputHash: sha256(snapshot), startedAt,\n        finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)), outcome: 'measured' });\n      return { snapshot, receipt };\n    },\n    async runSwarm({ requestId = randomUUID(), branch, engines, input }) {\n      const startedAt = new Date().toISOString(), timer = performance.now(), engineResults = [];\n      for (let i = 0; i < engines.length; i++) {\n        const engine = engines[i];\n        const result = await this.runTask({ requestId: requestId + ':' + i, accountId: engine.accountId, branch, leaseId: engine.leaseId,\n          toolName: engine.toolName, input, cost: engine.cost ?? 1 });\n        if (!result.ok) {\n          const receipt = await emit({ requestId, kind: 'swarm.abort', branch, inputHash: sha256({ input, engines: engines.map(({ accountId, toolName, weight }) => ({ accountId, toolName, weight })) }),\n            outputHash: null, startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)), outcome: 'denied',\n            failedEngine: engine.toolName, failureReceipt: result.receipt?.receipt ?? result.receipts?.[1]?.receipt ?? null });\n          return { ok: false, reason: 'swarm engine failed or was denied', engineResults, receipt };\n        }\n        engineResults.push({ engine, output: result.output, receipts: result.receipts });\n      }\n      const decision = unifyEngines(engineResults.map(({ engine, output }) => ({ id: engine.toolName, weight: engine.weight, infer: () => output })), input);\n      const output = { decision: decision.decision, totals: decision.totals, weights: decision.weights, engines: decision.engines };\n      const receipt = await emit({ requestId, kind: 'swarm.decision', branch, inputHash: sha256({ input, engines: engines.map(({ accountId, toolName, weight }) => ({ accountId, toolName, weight })) }),\n        outputHash: sha256(output), startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)),\n        outcome: 'success', engineReceipts: engineResults.flatMap((r) => r.receipts.map((x) => x.receipt)), output });\n      return { ok: true, ...output, engineResults, receipt };\n    },\n    async recordPerformance({ requestId = randomUUID(), phase, metrics }) {
       if (!['idle', 'active'].includes(phase)) throw new Error('phase must be idle or active');
       const startedAt = new Date().toISOString(), timer = performance.now();
       const receipt = await emit({ requestId, kind: 'performance.sample', phase, inputHash: sha256({ phase, metrics }), outputHash: sha256(metrics),
         startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)), metrics, outcome: 'measured' });
       return receipt;
     },
-    verify() { return verifyReceiptChain(receipts); },
+    idleState() { return { idle: activeInstances === 0 && activeMemoryMb === 0, activeInstances, activeMemoryMb, persistentWorkers: 0 }; },\n    verify() { return verifyReceiptChain(receipts); },
     anchor() { return anchorOf(receipts); },
   };
 }
