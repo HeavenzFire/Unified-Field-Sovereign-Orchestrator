@@ -138,6 +138,116 @@ export function createStdioMcpTool({ command, args = [], cwd, serverCodeHash, ti
   };
 }
 
+
+// One-shot local MCP Streamable HTTP adapter. No connection is opened until an admitted tool call.
+export function createHttpMcpTool({ endpoint, serverCodeHash, authEnv = null, timeoutMs = 10000 } = {}) {
+  let parsed;
+  try { parsed = new URL(endpoint); } catch { throw new TypeError('MCP HTTP endpoint must be a valid loopback URL'); }
+  const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname);
+  if (!loopback || parsed.protocol !== 'http:' || parsed.username || parsed.password || parsed.search || parsed.hash ||
+      !/^[a-f0-9]{64}$/.test(serverCodeHash ?? '') ||
+      (authEnv !== null && (typeof authEnv !== 'string' || !/^[A-Z_][A-Z0-9_]*$/.test(authEnv))) ||
+      !Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 60000) {
+    throw new TypeError('MCP HTTP adapter requires a loopback HTTP URL, server SHA-256, optional env-key name and bounded timeout');
+  }
+  const implementationHash = sha256({ transport: 'streamable-http', endpoint: parsed.href, serverCodeHash, authEnv, timeoutMs });
+  let activeRequests = 0;
+  return {
+    implementationHash,
+    get activeRequests() { return activeRequests; },
+    handler(toolName) {
+      if (typeof toolName !== 'string' || !toolName.trim()) throw new TypeError('MCP tool name required');
+      return async (input, context = {}) => {
+        const requestId = context.requestId;
+        if (typeof requestId !== 'string' || !requestId.trim()) throw new TypeError('MCP request id required');
+        const token = authEnv ? process.env[authEnv] : null;
+        if (authEnv && (typeof token !== 'string' || !token)) throw new Error('MCP authorization unavailable');
+        let sessionId = null;
+        activeRequests++;
+        const baseHeaders = {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json, text/event-stream',
+          'MCP-Protocol-Version': '2024-11-05',
+          ...(token ? { Authorization: 'Bearer ' + token } : {}),
+        };
+        const decodeSse = async (response, expectedId) => {
+          const reader = response.body?.getReader();
+          if (!reader) throw new Error('MCP HTTP response body missing');
+          const decoder = new TextDecoder();
+          let buffer = '', data = [];
+          try {
+            while (true) {
+              const { value, done } = await reader.read();
+              buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done });
+              const rows = buffer.split(/\r?\n/);
+              buffer = rows.pop() ?? '';
+              for (const row of rows) {
+                if (row.startsWith('data:')) data.push(row.slice(5).trimStart());
+                if (row === '') {
+                  if (!data.length) continue;
+                  const raw = data.join('\n'); data = [];
+                  if (raw === '[DONE]') continue;
+                  let message;
+                  try { message = JSON.parse(raw); } catch { throw new Error('MCP HTTP SSE contained invalid JSON'); }
+                  if (message.id === expectedId) return message;
+                  if (message.error && message.id === expectedId) throw new Error('MCP JSON-RPC error ' + message.error.code);
+                }
+              }
+              if (done) break;
+            }
+          } finally { await reader.cancel().catch(() => {}); }
+          throw new Error('MCP HTTP SSE ended without matching response');
+        };
+        const post = async (payload, expectedId = null) => {
+          const response = await fetch(parsed, {
+            method: 'POST',
+            headers: { ...baseHeaders, ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}) },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+          sessionId = response.headers.get('Mcp-Session-Id') ?? sessionId;
+          if (response.status === 202 && expectedId === null) return null;
+          if (!response.ok) throw new Error('MCP HTTP status ' + response.status);
+          if (expectedId === null) return null;
+          const type = response.headers.get('content-type') ?? '';
+          let message;
+          if (type.includes('application/json')) message = await response.json();
+          else if (type.includes('text/event-stream')) message = await decodeSse(response, expectedId);
+          else throw new Error('MCP HTTP response content type unsupported');
+          if (message?.id !== expectedId) throw new Error('MCP JSON-RPC response id mismatch');
+          if (message.error) throw new Error('MCP JSON-RPC error ' + message.error.code);
+          return message.result;
+        };
+        try {
+          const initialized = await post({ jsonrpc: '2.0', id: requestId + ':initialize', method: 'initialize',
+            params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'meshforge', version: '0.1.0' } } },
+          requestId + ':initialize');
+          if (initialized?.protocolVersion !== '2024-11-05' || initialized?.capabilities === undefined) {
+            throw new Error('MCP initialize response failed protocol validation');
+          }
+          const advertised = await post({ jsonrpc: '2.0', id: requestId + ':tools-list', method: 'tools/list', params: {} },
+            requestId + ':tools-list');
+          if (!Array.isArray(advertised?.tools) || !advertised.tools.some((tool) => tool?.name === toolName)) {
+            throw new Error('MCP server did not advertise the requested tool');
+          }
+          await post({ jsonrpc: '2.0', method: 'notifications/initialized' });
+          const result = await post({ jsonrpc: '2.0', id: requestId + ':tool-call', method: 'tools/call',
+            params: { name: toolName, arguments: input ?? {}, _meta: { requestId, instanceId: context.instanceId ?? null } } },
+          requestId + ':tool-call');
+          if (!result || result.isError) throw new Error('MCP tool returned an error');
+          return result;
+        } finally {
+          if (sessionId) {
+            await fetch(parsed, { method: 'DELETE', headers: { ...baseHeaders, 'Mcp-Session-Id': sessionId },
+              signal: AbortSignal.timeout(Math.min(timeoutMs, 2000)) }).catch(() => {});
+          }
+          activeRequests--;
+        }
+      };
+    },
+  };
+}
+
 // Durable append sink: one runtime writer; each JSONL record is fsynced before acknowledgement.
 export function createJsonlSink(path) {
   let queue = Promise.resolve(), initialized = false, lastSequence = 0, lastReceipt = null;
