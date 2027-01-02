@@ -415,7 +415,7 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
       const released = Boolean(result?.released && !storeError);
       const receipt = await emit({ requestId, kind: 'branch.release', accountId, branch: result.lease?.branch ?? null,
         inputHash: sha256({ leaseId, accountId }), outputHash: sha256({ released }),
-        storeReceipt: result.receipt?.receipt ?? null, startedAt, finishedAt: new Date().toISOString(),
+        storeReceipt: result.receipt?.receipt ?? null, startedAt: started, finishedAt: new Date().toISOString(),
         durationMs: Number((performance.now() - timer).toFixed(3)),
         outcome: storeError ? 'error' : released ? 'success' : 'denied',
         ...(storeError ? { errorHash: storeError } : {}) });
