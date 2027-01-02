@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto';
 
 const sha256 = (s) => createHash('sha256').update(s).digest('hex');
+const isHttpUrl = (value) => { try { const u = new URL(value); return u.protocol === 'http:' || u.protocol === 'https:'; } catch { return false; } };
 const required = ['search', 'fetch', 'citations', 'independentVerify', 'receipts'];
 const receiptHash = (record) => { const { receipt, ...body } = record; return sha256(JSON.stringify(body)); };
 export const verifyBrowseReceipt = (record) => typeof record?.receipt === 'string' && receiptHash(record) === record.receipt;
