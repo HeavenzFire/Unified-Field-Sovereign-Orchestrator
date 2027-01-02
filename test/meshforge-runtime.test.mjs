@@ -1,0 +1,154 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  createMeshForge, createJsonlSink, verifyReceipt, verifyReceiptChain, compareResourceSamples,
+} from '../src/meshforge-runtime.mjs';
+
+const capacity = () => ({ freeRamMb: 4096, workerSlots: 1, reserveRamMb: 256, otherSessionActive: false });
+async function setup({ projectBudget = 100, capacityProvider = capacity } = {}) {
+  const mesh = createMeshForge({ capacityProvider, projectBudget });
+  const a = await mesh.registerAccount({ id: 'gpt-A', capabilities: ['infer', 'read'] }, 'account-A');
+  const b = await mesh.registerAccount({ id: 'gpt-B', capabilities: ['infer'] }, 'account-B');
+  const tool = await mesh.registerTool({ name: 'infer', capability: 'infer', requiredMemoryMb: 128, handler: async (input) => ({ choice: input.choice, score: input.score }) }, 'tool-infer');
+  const leaseA = await mesh.claimLease({ leaseId: 'lease-A', accountId: 'gpt-A', branch: 'feat/meshforge-swarm-receipts-idle-gating', paths: ['src/a.mjs'] }, 'lease-A-claim');
+  const leaseB = await mesh.claimLease({ leaseId: 'lease-B', accountId: 'gpt-B', branch: 'feat/meshforge-swarm-receipts-idle-gating', paths: ['src/b.mjs'] }, 'lease-B-claim');
+  assert.ok(a.receipt && b.receipt && tool.receipt && leaseA.receipt && leaseB.receipt);
+  return { mesh, a, b };
+}
+
+test('account capability union/intersection/provenance and shared budget are explicit', async () => {
+  const { mesh } = await setup({ projectBudget: 7 });
+  const t = mesh.accountTopology();
+  assert.deepEqual(t.principals, ['gpt-A', 'gpt-B']);
+  assert.deepEqual(t.capabilityUnion, ['infer', 'read']);
+  assert.deepEqual(t.capabilityIntersection, ['infer']);
+  assert.deepEqual(t.provenance.infer, ['gpt-A', 'gpt-B']);
+  assert.deepEqual(t.budget, { limit: 7, used: 0, remaining: 7 });
+  const snap = await mesh.snapshotAccounts('topology-snapshot');
+  assert.equal(snap.receipt.kind, 'account.topology');
+  assert.equal(verifyReceipt(snap.receipt), true);
+});
+
+test('branch leases deny overlapping file scopes across distinct principals', async () => {
+  const { mesh } = await setup();
+  const conflict = await mesh.claimLease({ leaseId: 'lease-conflict', accountId: 'gpt-B',
+    branch: 'feat/meshforge-swarm-receipts-idle-gating', paths: ['src/a.mjs/nested'] }, 'lease-conflict-request');
+  assert.equal(conflict.allowed, false);
+  const main = await mesh.claimLease({ leaseId: 'lease-main', accountId: 'gpt-B', branch: 'main', paths: ['docs/a.md'] }, 'lease-main-request');
+  assert.equal(main.allowed, false);
+  const traversal = await mesh.claimLease({ leaseId: 'lease-traversal', accountId: 'gpt-B',
+    branch: 'feat/meshforge-swarm-receipts-idle-gating', paths: ['../outside'] }, 'lease-traversal-request');
+  assert.equal(traversal.allowed, false);
+});
+
+test('one tool invocation creates instance-start, tool-call and instance-stop receipts', async () => {
+  const { mesh } = await setup();
+  const result = await mesh.runTask({ requestId: 'tool-request-1', accountId: 'gpt-A',
+    branch: 'feat/meshforge-swarm-receipts-idle-gating', leaseId: 'lease-A', toolName: 'infer',
+    input: { choice: 'ship', score: 0.9 } });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.output, { choice: 'ship', score: 0.9 });
+  assert.deepEqual(result.receipts.map((r) => r.kind), ['instance.start', 'tool.call', 'instance.stop']);
+  for (const r of result.receipts) {
+    assert.equal(r.requestId, 'tool-request-1');
+    assert.match(r.inputHash, /^[a-f0-9]{64}$/);
+    assert.ok(r.startedAt && r.finishedAt && Number.isFinite(r.durationMs));
+    assert.equal(verifyReceipt(r), true);
+  }
+  assert.match(result.receipts[1].outputHash, /^[a-f0-9]{64}$/);
+  assert.equal(mesh.activeInstances, 0);
+  assert.equal(mesh.activeMemoryMb, 0);
+  assert.deepEqual(mesh.idleState(), { idle: true, activeInstances: 0, activeMemoryMb: 0, persistentWorkers: 0 });
+  assert.equal(mesh.verify().ok, true);
+});
+
+test('request replay is not executed twice and still emits a denial receipt', async () => {
+  const { mesh } = await setup();
+  let calls = 0;
+  await mesh.registerTool({ name: 'counted', capability: 'infer', handler: async () => ({ calls: ++calls }) }, 'tool-counted');
+  const args = { requestId: 'same-request', accountId: 'gpt-A', branch: 'feat/meshforge-swarm-receipts-idle-gating',
+    leaseId: 'lease-A', toolName: 'counted', input: { x: 1 } };
+  assert.equal((await mesh.runTask(args)).ok, true);
+  const duplicate = await mesh.runTask(args);
+  assert.equal(duplicate.ok, false);
+  assert.match(duplicate.reason, /duplicate/);
+  assert.equal(verifyReceipt(duplicate.receipt), true);
+  assert.equal(calls, 1);
+});
+
+test('capacity gate fails closed at zero slots, low RAM, unknown state and parallel ownership', async () => {
+  for (const sample of [
+    { freeRamMb: 4096, workerSlots: 0, reserveRamMb: 256, otherSessionActive: false },
+    { freeRamMb: 200, workerSlots: 1, reserveRamMb: 256, otherSessionActive: false },
+    { freeRamMb: 4096, workerSlots: 1, reserveRamMb: 256 },
+    { freeRamMb: 4096, workerSlots: 1, reserveRamMb: 256, otherSessionActive: true },
+  ]) {
+    const { mesh } = await setup({ capacityProvider: async () => sample });
+    let calls = 0;
+    await mesh.registerTool({ name: 'guarded', capability: 'infer', handler: async () => { calls++; return 'ran'; } }, 'tool-guarded');
+    const result = await mesh.runTask({ requestId: 'capacity-' + String(sample.workerSlots) + '-' + String(sample.otherSessionActive),
+      accountId: 'gpt-A', branch: 'feat/meshforge-swarm-receipts-idle-gating', leaseId: 'lease-A',
+      toolName: 'guarded', input: { task: 'must-not-run' } });
+    assert.equal(result.ok, false);
+    assert.match(result.reason, /capacity gate/);
+    assert.equal(calls, 0);
+  }
+});
+
+test('swarm wires two principals and tools serially into one deterministic decision', async () => {
+  const { mesh } = await setup();
+  await mesh.registerTool({ name: 'engine-A', capability: 'infer', handler: async () => ({ choice: 'alpha', score: 0.8 }) }, 'engine-A-register');
+  await mesh.registerTool({ name: 'engine-B', capability: 'infer', handler: async () => ({ choice: 'alpha', score: 0.9 }) }, 'engine-B-register');
+  const result = await mesh.runSwarm({ requestId: 'swarm-root', branch: 'feat/meshforge-swarm-receipts-idle-gating',
+    input: { prompt: 'select' }, engines: [
+      { accountId: 'gpt-A', leaseId: 'lease-A', toolName: 'engine-A', weight: 1 },
+      { accountId: 'gpt-B', leaseId: 'lease-B', toolName: 'engine-B', weight: 2 },
+    ] });
+  assert.equal(result.ok, true);
+  assert.equal(result.decision, 'alpha');
+  assert.equal(result.engines, 2);
+  assert.equal(result.receipt.kind, 'swarm.decision');
+  assert.equal(result.receipt.engineReceipts.length, 6);
+  assert.equal(verifyReceipt(result.receipt), true);
+  assert.equal(mesh.activeInstances, 0);
+  assert.equal(mesh.verify().ok, true);
+});
+
+test('failed tool is receipted and instance always stops', async () => {
+  const { mesh } = await setup();
+  await mesh.registerTool({ name: 'fails', capability: 'infer', handler: async () => { throw new Error('expected failure'); } }, 'tool-fails');
+  const result = await mesh.runTask({ requestId: 'failure-request', accountId: 'gpt-A',
+    branch: 'feat/meshforge-swarm-receipts-idle-gating', leaseId: 'lease-A', toolName: 'fails', input: { a: 1 } });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.receipts.map((r) => r.kind), ['instance.start', 'tool.call', 'instance.stop']);
+  assert.equal(result.receipts[1].outcome, 'error');
+  assert.equal(result.receipts[2].outcome, 'stopped_after_error');
+  assert.equal(mesh.activeInstances, 0);
+  assert.equal(mesh.verify().ok, true);
+});
+
+test('performance deltas are math-backed and reject missing metrics', () => {
+  const r = compareResourceSamples(
+    { cpuPercent: 0.5, workingSetMb: 900, privateBytesMb: 700, processCount: 12 },
+    { cpuPercent: 4.5, workingSetMb: 1100, privateBytesMb: 850, processCount: 14 },
+  );
+  assert.deepEqual(r.delta, { cpuPercent: 4, workingSetMb: 200, privateBytesMb: 150, processCount: 2 });
+  assert.throws(() => compareResourceSamples({ cpuPercent: NaN }, {}), /finite/);
+});
+
+test('durable JSONL sink persists independently verifiable chained receipts', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'meshforge-receipts-'));
+  try {
+    const file = join(dir, 'receipts.jsonl');
+    const { mesh } = await setup({ projectBudget: 5 });
+    const durable = createMeshForge({ capacityProvider: capacity, projectBudget: 5, receiptSink: createJsonlSink(file) });
+    await durable.registerAccount({ id: 'one', capabilities: ['infer'] }, 'durable-account');
+    const rows = (await readFile(file, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+    assert.equal(verifyReceiptChain(rows).ok, true);
+    assert.equal(rows[0].requestId, 'durable-account');
+    assert.equal(mesh.verify().ok, true);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
