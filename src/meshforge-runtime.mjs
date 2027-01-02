@@ -480,15 +480,16 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
           capacity, outcome: 'success' });
         requests.set(requestId, { accountId, requestHash, receipt: callReceipt.receipt });
         const stopReceipt = await emit({ requestId, kind: 'instance.stop', instanceId, accountId, branch, toolName, inputHash, outputHash,
-          startedAt, finishedAt: new Date().toISOString(), durationMs: 0, outcome: 'stopped' });
+          leaseStoreReceipt: leaseCheck.receipt?.receipt ?? null, startedAt, finishedAt: new Date().toISOString(), durationMs: 0, outcome: 'stopped' });
         return { ok: true, output, receipts: [startReceipt, callReceipt, stopReceipt] };
       } catch (error) {
         const message = String(error?.message ?? error), errorHash = sha256(message);
         const failure = await emit({ requestId, kind: 'tool.call', instanceId, accountId, branch, leaseId, toolName, capability: tool.capability,
-          inputHash, outputHash: null, implementationHash: tool.implementationHash, startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)),
+          inputHash, outputHash: null, implementationHash: tool.implementationHash, leaseStoreReceipt: leaseCheck.receipt?.receipt ?? null,
+          startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)),
           capacity, outcome: 'error', errorHash });
         const stopReceipt = await emit({ requestId, kind: 'instance.stop', instanceId, accountId, branch, toolName, inputHash, outputHash: null,
-          startedAt, finishedAt: new Date().toISOString(), durationMs: 0, outcome: 'stopped_after_error' });
+          leaseStoreReceipt: leaseCheck.receipt?.receipt ?? null, startedAt, finishedAt: new Date().toISOString(), durationMs: 0, outcome: 'stopped_after_error' });
         requests.set(requestId, { accountId, requestHash, receipt: failure.receipt });
         return { ok: false, reason: 'tool execution failed', errorHash, receipts: [startReceipt, failure, stopReceipt] };
       } finally {
