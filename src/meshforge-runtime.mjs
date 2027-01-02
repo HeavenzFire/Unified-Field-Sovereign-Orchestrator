@@ -166,10 +166,10 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
       const reject = async (reason, capacity = null, extra = {}) => {
         const receipt = await emit({ requestId, kind: 'task.rejected', accountId: accountId ?? null, branch: branch ?? null,
           toolName: toolName ?? null, inputHash, outputHash: null, startedAt, finishedAt: new Date().toISOString(),
-          durationMs: Number((performance.now() - timer).toFixed(3)), capacity, outcome: 'denied', reason, errorHash: sha256(reason) });
+          durationMs: Number((performance.now() - timer).toFixed(3)), capacity, outcome: 'denied', reason, errorHash: sha256(reason), ...extra });
         return { ok: false, reason, receipt };
       };
-      if (!requestId || !accounts.has(accountId)) return reject('unknown principal');
+      if (typeof requestId !== 'string' || !requestId.trim() || !accounts.has(accountId)) return reject('invalid request id or unknown principal');
       if (requests.has(requestId)) {
         const prior = requests.get(requestId);
         return reject(prior.inputHash === inputHash && prior.accountId === accountId ? 'duplicate request; not re-executed' : 'request id collision', null, { priorReceipt: prior.receipt ?? null });
