@@ -19,3 +19,4 @@ export {
   normalizeSubAgencyTotals, mergeRecipientsByName, concentration,
   warVsHumanitarian, redirectScenarios, recordToLedger, MoneyTrackError,
 } from "./moneytrack.mjs";
+export { createGoogleMcpClient, GoogleMcpStdioClient, validateGoogleMcpRuntimeConfig } from "./google-mcp-runtime.mjs";

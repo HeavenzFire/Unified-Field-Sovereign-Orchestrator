@@ -1,0 +1,127 @@
+import { spawn } from 'node:child_process';
+import { getGoogleMcpProvider } from './google-mcp-providers.mjs';
+
+const PROTOCOL_VERSION = '2024-11-05';
+const MAX_LINE_BYTES = 1024 * 1024;
+const SECRET_ENV_NAME = /(TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL|AUTH)/i;
+
+export function validateGoogleMcpRuntimeConfig(config) {
+  const errors = [];
+  const provider = getGoogleMcpProvider(config?.providerId);
+  if (!provider) errors.push('unknown Google MCP provider');
+  else if (provider.transport !== 'stdio' || provider.mode !== 'stdio') errors.push('provider does not use stdio transport');
+  if (typeof config?.command !== 'string' || !config.command.trim()) errors.push('absolute command path is required');
+  else if (!/^(?:[A-Za-z]:\\|\/)/.test(config.command)) errors.push('command must be an absolute executable path');
+  if (config?.args !== undefined && (!Array.isArray(config.args) || config.args.some((v) => typeof v !== 'string'))) errors.push('args must be a string array');
+  if (config?.cwd !== undefined && (typeof config.cwd !== 'string' || !config.cwd.trim())) errors.push('cwd must be a non-empty path');
+  if (config?.env !== undefined) {
+    if (!config.env || typeof config.env !== 'object' || Array.isArray(config.env)) errors.push('env must be a key/value object');
+    else for (const [key, value] of Object.entries(config.env)) {
+      if (!/^[A-Z_][A-Z0-9_]*$/i.test(key) || SECRET_ENV_NAME.test(key)) errors.push('environment variable name is not allowed');
+      if (typeof value !== 'string') errors.push('environment values must be strings');
+    }
+  }
+  return { ok: errors.length === 0, errors, providerId: config?.providerId ?? null };
+}
+function safeEnvironment(extra = {}) {
+  const env = {};
+  for (const key of ['PATH', 'Path', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP']) if (process.env[key]) env[key] = process.env[key];
+  return Object.assign(env, extra);
+}
+
+/** Owner-configured local stdio client. No shell, install, auto-download or cloud fallback. */
+export class GoogleMcpStdioClient {
+  #child = null; #buffer = ''; #nextId = 1; #pending = new Map();
+  #closed = false; #started = false; #stderrBytes = 0;
+  constructor(config, { timeoutMs = 10_000, maxLineBytes = MAX_LINE_BYTES } = {}) {
+    const checked = validateGoogleMcpRuntimeConfig(config);
+    if (!checked.ok) throw new TypeError(checked.errors.join('; '));
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 120_000) throw new TypeError('timeoutMs must be 100..120000');
+    this.config = { ...config, args: [...(config.args ?? [])] };
+    this.timeoutMs = timeoutMs; this.maxLineBytes = maxLineBytes;
+  }
+  get status() {
+    return { providerId: this.config.providerId, state: this.#closed ? 'stopped' : this.#started ? 'running' : 'configured',
+      pid: this.#child?.pid ?? null, pendingRequests: this.#pending.size, stderrBytes: this.#stderrBytes };
+  }
+  async start() {
+    if (this.#started) return this.status;
+    if (this.#closed) throw new Error('client is stopped and cannot be restarted');
+    this.#child = spawn(this.config.command, this.config.args, { cwd: this.config.cwd, env: safeEnvironment(this.config.env),
+      shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.#child.stdout.setEncoding('utf8');
+    this.#child.stdout.on('data', (chunk) => this.#consume(chunk));
+    this.#child.stderr.on('data', (chunk) => { this.#stderrBytes += Buffer.byteLength(chunk); });
+    this.#child.on('error', (error) => this.#failAll(new Error('MCP child process error: ' + error.message)));
+    this.#child.on('exit', (code, signal) => { this.#closed = true; this.#failAll(new Error('MCP child exited: ' + (signal ?? code))); });
+    this.#started = true;
+    try {
+      await this.#request('initialize', { protocolVersion: PROTOCOL_VERSION, capabilities: {},
+        clientInfo: { name: 'HeavenzFire-Google-MCP-Bridge', version: '0.1.0' } });
+      this.#notify('notifications/initialized');
+      return this.status;
+    } catch (error) { await this.stop(); throw error; }
+  }
+  #consume(chunk) {
+    this.#buffer += chunk;
+    if (Buffer.byteLength(this.#buffer) > this.maxLineBytes && !this.#buffer.includes('\n')) {
+      this.#failAll(new Error('MCP response exceeds line-size limit')); this.#child?.kill(); return;
+    }
+    let pos;
+    while ((pos = this.#buffer.indexOf('\n')) >= 0) {
+      const line = this.#buffer.slice(0, pos).trim(); this.#buffer = this.#buffer.slice(pos + 1);
+      if (!line) continue;
+      if (Buffer.byteLength(line) > this.maxLineBytes) { this.#failAll(new Error('MCP response exceeds line-size limit')); this.#child?.kill(); return; }
+      let message;
+      try { message = JSON.parse(line); }
+      catch { this.#failAll(new Error('MCP child emitted invalid JSON')); this.#child?.kill(); return; }
+      if (message.id !== undefined && this.#pending.has(message.id)) {
+        const pending = this.#pending.get(message.id); clearTimeout(pending.timer); this.#pending.delete(message.id);
+        if (message.error) pending.reject(new Error(message.error.message ?? 'MCP request failed'));
+        else pending.resolve(message.result);
+      }
+    }
+  }
+  #failAll(error) {
+    for (const pending of this.#pending.values()) { clearTimeout(pending.timer); pending.reject(error); }
+    this.#pending.clear();
+  }
+  #request(method, params = {}) {
+    if (!this.#child || this.#closed) return Promise.reject(new Error('MCP child is not running'));
+    const id = this.#nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.#pending.delete(id); reject(new Error('MCP request timed out: ' + method)); }, this.timeoutMs);
+      this.#pending.set(id, { resolve, reject, timer });
+      this.#child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n', (error) => {
+        if (error && this.#pending.has(id)) { clearTimeout(timer); this.#pending.delete(id); reject(new Error('MCP stdin write failed')); }
+      });
+    });
+  }
+  #notify(method, params = {}) {
+    if (!this.#child || this.#closed) throw new Error('MCP child is not running');
+    this.#child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n');
+  }
+  async listTools() {
+    if (!this.#started || this.#closed) throw new Error('MCP client is not running');
+    const result = await this.#request('tools/list');
+    if (!Array.isArray(result?.tools)) throw new Error('MCP tools/list response lacks tools[]');
+    return result.tools.map((tool) => ({ name: tool.name, description: tool.description ?? '', inputSchema: tool.inputSchema ?? { type: 'object' } }));
+  }
+  async callTool(name, args = {}) {
+    if (!this.#started || this.#closed) throw new Error('MCP client is not running');
+    if (typeof name !== 'string' || !name.trim()) throw new TypeError('tool name required');
+    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new TypeError('tool arguments must be an object');
+    return this.#request('tools/call', { name, arguments: args });
+  }
+  async stop() {
+    if (this.#closed) return this.status;
+    this.#closed = true; this.#failAll(new Error('MCP client stopped'));
+    const child = this.#child;
+    if (child && child.exitCode === null && !child.killed) await new Promise((resolve) => {
+      const timer = setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 1500);
+      child.once('exit', () => { clearTimeout(timer); resolve(); }); child.kill('SIGTERM');
+    });
+    return this.status;
+  }
+}
+export const createGoogleMcpClient = (config, options) => new GoogleMcpStdioClient(config, options);
