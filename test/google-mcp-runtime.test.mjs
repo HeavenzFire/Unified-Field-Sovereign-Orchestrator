@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGoogleMcpClient, validateGoogleMcpRuntimeConfig } from '../src/google-mcp-runtime.mjs';
-const fixture = "const rl = require('node:readline').createInterface({ input: process.stdin });\nrl.on('line', (line) => { const m = JSON.parse(line); let result;\nif (m.method === 'initialize') result = { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } };\nelse if (m.method === 'tools/list') result = { tools: [{ name: 'echo', inputSchema: { type: 'object' } }] };\nelse if (m.method === 'tools/call') result = { content: [{ type: 'text', text: String(m.params.arguments.value) }] };\nif (m.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\\\n'); });";
+const fixture = "const rl = require('node:readline').createInterface({ input: process.stdin });\nrl.on('line', (line) => { const m = JSON.parse(line); let result;\nif (m.method === 'initialize') result = { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } };\nelse if (m.method === 'tools/list') result = { tools: [{ name: 'echo', inputSchema: { type: 'object' } }] };\nelse if (m.method === 'tools/call') result = { content: [{ type: 'text', text: String(m.params.arguments.value) }] };\nif (m.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n'); });";
 const config = () => ({ providerId: 'firebase-mcp', command: process.execPath, args: ['-e', fixture] });
 
 test('runtime allows only explicit stdio provider and absolute executable', () => {
