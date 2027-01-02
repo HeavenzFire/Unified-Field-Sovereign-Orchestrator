@@ -104,7 +104,7 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
     async registerAccount({ id, capabilities = [] }, requestId = randomUUID()) {
       const started = new Date().toISOString(), timer = performance.now();
       const validCapabilities = Array.isArray(capabilities) && capabilities.every((x) => typeof x === 'string' && x.length > 0);
-       = { id: id ?? null, capabilities: validCapabilities ? [...new Set(capabilities)].sort() : [] };
+      const view = { id: id ?? null, capabilities: validCapabilities ? [...new Set(capabilities)].sort() : [] };
       if (!id || accounts.has(id) || !validCapabilities) {
         const reason = 'principal id missing, duplicate, or invalid capabilities';
         const receipt = await emit({ requestId, kind: 'account.register', accountId: id ?? null, inputHash: sha256(view), outputHash: null,
@@ -121,7 +121,7 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
     async registerTool({ name, capability, handler, requiredMemoryMb = 0, implementationHash = null }, requestId = randomUUID()) {
       const started = new Date().toISOString(), timer = performance.now();
       const codeHash = implementationHash ?? (typeof handler === 'function' ? sha256(handler.toString()) : null);
-       = { name: name ?? null, capability: capability ?? null, requiredMemoryMb, implementationHash: codeHash };
+      const declaration = { name: name ?? null, capability: capability ?? null, requiredMemoryMb, implementationHash: codeHash };
       const invalid = !name || tools.has(name) || typeof handler !== 'function' || !capability ||
         !Number.isFinite(requiredMemoryMb) || requiredMemoryMb < 0 || !/^[a-f0-9]{64}$/.test(codeHash ?? '');
       if (invalid) {
@@ -200,7 +200,6 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
         const outputHash = sha256(output);
         const callReceipt = await emit({ requestId, kind: 'tool.call', instanceId, accountId, branch, leaseId, toolName, capability: tool.capability,
           inputHash, outputHash, implementationHash: tool.implementationHash, startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)),
-          inputHash, outputHash, startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)),
           capacity, outcome: 'success' });
         requests.set(requestId, { accountId, inputHash });
         const stopReceipt = await emit({ requestId, kind: 'instance.stop', instanceId, accountId, branch, toolName, inputHash, outputHash,
@@ -209,8 +208,7 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
       } catch (error) {
         const message = String(error?.message ?? error), errorHash = sha256(message);
         const failure = await emit({ requestId, kind: 'tool.call', instanceId, accountId, branch, leaseId, toolName, capability: tool.capability,
-          inputHash, outputHash, implementationHash: tool.implementationHash: null, startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)),
-          inputHash, outputHash: null, startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)),
+          inputHash, outputHash: null, implementationHash: tool.implementationHash, startedAt, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)),
           capacity, outcome: 'error', errorHash });
         const stopReceipt = await emit({ requestId, kind: 'instance.stop', instanceId, accountId, branch, toolName, inputHash, outputHash: null,
           startedAt, finishedAt: new Date().toISOString(), durationMs: 0, outcome: 'stopped_after_error' });
