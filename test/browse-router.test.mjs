@@ -32,7 +32,9 @@ test('explicit TinyFish opt-in cross-checks sequentially', async () => {
   const r = createBrowseRouter({ ownMcp: own, tinyfishAccounts, tinyfishSessionKey: 'test-session', muse, allowTinyFish: true });
   const out = await r.run({ query: 'test' });
   assert.deepEqual(calls, ['search', 'fetch_content']);
-  assert.deepEqual(out.receipt.providers, ['ownMCP', 'TinyFish']);\n  assert.ok(['tf-account-a', 'tf-account-b'].includes(out.receipt.tinyfishAccountId));\n  assert.equal(out.receipt.tinyfishAccountReceipts.length, 2);
+  assert.deepEqual(out.receipt.providers, ['ownMCP', 'TinyFish']);
+  assert.ok(['tf-account-a', 'tf-account-b'].includes(out.receipt.tinyfishAccountId));
+  assert.equal(out.receipt.tinyfishAccountReceipts.length, 2);
   assert.equal(verifyBrowseReceipt(out.receipt), true);
   const next = await r.run({ query: 'second' });
   assert.equal(next.receipt.prevReceipt, out.receipt.receipt);
@@ -64,4 +66,7 @@ test('rejects configurations above one tab', () => {
 });
 
 test('receipt tampering is detected', async () => { const r = createBrowseRouter({ ownMcp: own, muse }); const out = await r.run({ query: 'tamper' }); assert.equal(verifyBrowseReceipt({ ...out.receipt, museVerdict: '-1' }), false); });
-\ntest('TinyFish opt-in refuses a single-account or credential-less configuration', () => {\n  assert.throws(() => createBrowseRouter({ ownMcp: own, tinyfish: { callTool: async () => ({}) }, muse, allowTinyFish: true }), /two account handles/);\n});\n
+
+test('TinyFish opt-in refuses a single-account or credential-less configuration', () => {
+  assert.throws(() => createBrowseRouter({ ownMcp: own, tinyfish: { callTool: async () => ({}) }, muse, allowTinyFish: true }), /two account handles/);
+});
