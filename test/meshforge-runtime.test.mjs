@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   createMeshForge, createJsonlSink, verifyReceipt, verifyReceiptChain, compareResourceSamples, createStdioMcpTool, sha256,
 } from '../src/meshforge-runtime.mjs';
@@ -252,11 +253,11 @@ test('lease admission rejects ref aliases, dot segments and non-string paths', a
 test('MeshForge launches a real MCP stdio server only for admitted calls and tears it down', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'meshforge-mcp-stdio-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const serverPath = new URL('../src/sovereign-search-mcp.mjs', import.meta.url);
+  const serverPath = fileURLToPath(new URL('../src/sovereign-search-mcp.mjs', import.meta.url));
   const serverSource = await readFile(serverPath, 'utf8');
   const adapter = createStdioMcpTool({
     command: process.execPath,
-    args: [serverPath.pathname, '--data-dir', dir],
+    args: [serverPath, '--data-dir', dir],
     cwd: process.cwd(),
     serverCodeHash: sha256(serverSource),
     timeoutMs: 5000,
