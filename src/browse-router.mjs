@@ -42,7 +42,7 @@ export function createBrowseRouter({ ownMcp, tinyfish, muse, allowTinyFish = fal
         for (const p of pages) {
           const url = p.url;
           const text = p.text ?? p.content ?? p.markdown ?? '';
-          if (typeof url === 'string' && /^https?:\\/\\//.test(url) && typeof text === 'string' && text.length) fetched.push({ url, title: p.title ?? '', text, provider: 'TinyFish' });
+          if (isHttpUrl(url) && typeof text === 'string' && text.length) fetched.push({ url, title: p.title ?? '', text, provider: 'TinyFish' });
         }
       }
       const evidence = fetched.filter((p) => p.text.length > 0);
