@@ -32,7 +32,7 @@ test('receipt verification requires an independent anchor and rejects malformed/
   const { text, anchor } = sealJsonlWithAnchor([{ a: 1 }, { b: 2 }]);
   assert.equal(verifyJsonl(text).reason, 'anchor-required');
   assert.equal(verifyJsonl(text.split('\n').slice(0, 1).join('\n') + '\n', anchor).ok, false);
-  assert.equal(verifyJsonl('null\n', anchor).reason, 'record');
+  assert.equal(verifyJsonl('null\n', anchor).reason, 'record'); assert.equal(anchorOf('null\n'), null);
   assert.equal(verifyJsonl(text.replace('\n', '\n\n'), anchor).reason, 'blank-line');
 });
 test('paired dataset labels are content-derived and arithmetic is recomputed', () => {
@@ -78,6 +78,12 @@ test('stdio initialize is shared and server ping is answered without consuming c
   assert.equal(one.state, 'running'); assert.equal(two.state, 'running');
   assert.equal((await client.listTools())[0].name, 'x');
 });
+test('stdio stdin closure fails pending requests and tears down the child', async (t) => {
+  const fixture = `const rl=require('node:readline').createInterface({input:process.stdin}); const nl=String.fromCharCode(10); rl.on('line',line=>{const m=JSON.parse(line); if(m.method==='initialize'){process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{protocolVersion:'2024-11-05'}})+nl); setTimeout(()=>process.stdin.destroy(),40);} });`;
+  const client = createGoogleMcpClient({ providerId: 'firebase-mcp', command: process.execPath, args: ['-e', fixture] }, { timeoutMs: 1000 });
+  t.after(() => client.stop()); await client.start();
+  await assert.rejects(() => client.listTools(), /stdin|not running|child exited/i);
+});
 test('stdio and HTTP tools/list aggregate paginated tool sets', async (t) => {
   const fixture = `const rl=require('node:readline').createInterface({input:process.stdin}); const nl=String.fromCharCode(10); rl.on('line',line=>{const m=JSON.parse(line); let result; if(m.method==='initialize') result={protocolVersion:'2024-11-05'}; else if(m.method==='tools/list') result=m.params.cursor?{tools:[{name:'second'}]}:{tools:[{name:'first'}],nextCursor:'page-2'}; if(m.id!==undefined) process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+nl); });`;
   const stdio = createGoogleMcpClient({ providerId: 'firebase-mcp', command: process.execPath, args: ['-e', fixture] }); t.after(() => stdio.stop());
@@ -87,18 +93,25 @@ test('stdio and HTTP tools/list aggregate paginated tool sets', async (t) => {
   const http=createGoogleMcpHttpClient({providerId:'mcp-toolbox',endpoint:`http://127.0.0.1:${httpServer.address().port}/mcp`});
   await http.start(); assert.deepEqual((await http.listTools()).map(x=>x.name),['first','second']); await http.stop();
 });
-test('HTTP transport rejects redirects before forwarding request bodies', async (t) => {
+test('HTTP tools/call rejects cross-origin redirects before forwarding arguments', async (t) => {
   let received = 0;
   const target = createServer(async (req, res) => { for await (const _ of req) received++; res.end('{}'); });
   await new Promise(resolve => target.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => target.close(resolve)));
-  const redirect = createServer(async (req, res) => { for await (const _ of req) {} res.writeHead(307, { location: `http://127.0.0.1:${target.address().port}/steal` }); res.end(); });
-  await new Promise(resolve => redirect.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => redirect.close(resolve)));
-  const client = createGoogleMcpHttpClient({ providerId: 'mcp-toolbox', endpoint: `http://127.0.0.1:${redirect.address().port}/mcp` });
-  await assert.rejects(() => client.start());
-  assert.equal(received, 0);
+  const source = createServer(async (req, res) => {
+    let body = ''; for await (const chunk of req) body += chunk;
+    const message = JSON.parse(body);
+    if (message.method === 'notifications/initialized') { res.writeHead(202); return res.end(); }
+    if (message.method === 'initialize') { res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'session-local' }); return res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2024-11-05' } })); }
+    res.writeHead(307, { location: `http://localhost:${target.address().port}/redirect` }); res.end();
+  });
+  await new Promise(resolve => source.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => source.close(resolve)));
+  const client = createGoogleMcpHttpClient({ providerId: 'mcp-toolbox', endpoint: `http://127.0.0.1:${source.address().port}/mcp` });
+  await client.start(); await assert.rejects(() => client.callTool('echo', { value: 'sample' }));
+  assert.equal(received, 0); await client.stop();
 });
+
 test('100-gates fail closed when any trial validation fails', () => { assert.equal(gate100(42, { validateTrial: () => false }).gate, false); assert.equal(ecosystemGate100(7, { validateTrial: () => false }).gate, false); });
 
 test('chi outlier statistics avoid overflow for finite extreme values', () => { const rows = chiOutliers([1e308, 1e308, -1e308], 1); assert.ok(rows.every(x => Number.isFinite(x.chi))); assert.equal(rows[2].outlier, true); });
