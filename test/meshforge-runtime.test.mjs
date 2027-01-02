@@ -152,3 +152,37 @@ test('durable JSONL sink persists independently verifiable chained receipts', as
     assert.equal(mesh.verify().ok, true);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+
+test('one project budget is shared across both principals, never summed per account', async () => {
+  const { mesh } = await setup({ projectBudget: 2 });
+  const base = { branch: 'feat/meshforge-swarm-receipts-idle-gating', toolName: 'infer', input: { choice: 'x', score: 1 } };
+  assert.equal((await mesh.runTask({ ...base, requestId: 'budget-A', accountId: 'gpt-A', leaseId: 'lease-A', cost: 1 })).ok, true);
+  assert.equal((await mesh.runTask({ ...base, requestId: 'budget-B', accountId: 'gpt-B', leaseId: 'lease-B', cost: 1 })).ok, true);
+  const denied = await mesh.runTask({ ...base, requestId: 'budget-over', accountId: 'gpt-A', leaseId: 'lease-A', cost: 1 });
+  assert.equal(denied.ok, false);
+  assert.match(denied.reason, /budget/);
+  assert.deepEqual(mesh.budget, { limit: 2, used: 2, remaining: 0 });
+  assert.equal(verifyReceipt(denied.receipt), true);
+});
+
+test('one available worker slot prevents overlapping instance execution', async () => {
+  const { mesh } = await setup();
+  let release;
+  let signalStarted;
+  const started = new Promise((resolve) => { signalStarted = resolve; });
+  const hold = new Promise((resolve) => { release = resolve; });
+  await mesh.registerTool({ name: 'slow', capability: 'infer', handler: async () => { signalStarted(); await hold; return { done: true }; } }, 'tool-slow');
+  const first = mesh.runTask({ requestId: 'serial-first', accountId: 'gpt-A', branch: 'feat/meshforge-swarm-receipts-idle-gating',
+    leaseId: 'lease-A', toolName: 'slow', input: { n: 1 } });
+  await started;
+  assert.equal(mesh.activeInstances, 1);
+  const second = await mesh.runTask({ requestId: 'serial-second', accountId: 'gpt-B', branch: 'feat/meshforge-swarm-receipts-idle-gating',
+    leaseId: 'lease-B', toolName: 'infer', input: { choice: 'x', score: 1 } });
+  assert.equal(second.ok, false);
+  assert.match(second.reason, /capacity gate/);
+  release();
+  assert.equal((await first).ok, true);
+  assert.equal(mesh.activeInstances, 0);
+  assert.equal(mesh.verify().ok, true);
+});
