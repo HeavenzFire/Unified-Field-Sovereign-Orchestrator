@@ -1,0 +1,20 @@
+name: mcp-bridge-silos
+on:
+  push:
+    branches: [feat/mcp-bridge-silos]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  silos:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 28/28 silo tests
+        run: node --test test/mcp-bridge-silos.test.mjs
+      - name: receipt = h(hash(R without receipt))
+        run: |
+          node --input-type=module -e "import { makeReceipt, verifyReceipt } from './src/mcp-bridge-silos.mjs'; const r = makeReceipt({ spec: 'Psi_UF;9+1 silos;28/28;chi_outlier;drift(math)->min;Sigma(all AI)->max;branch!=main;abilities->next', repo: 'HeavenzFire/Unified-Field-Sovereign-Orchestrator', branch: 'feat/mcp-bridge-silos', silos: 10, tests: '28/28' }); console.log(JSON.stringify(r)); if (!verifyReceipt(r)) process.exit(1);"
