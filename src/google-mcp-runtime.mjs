@@ -125,3 +125,109 @@ export class GoogleMcpStdioClient {
   }
 }
 export const createGoogleMcpClient = (config, options) => new GoogleMcpStdioClient(config, options);
+
+
+function isLoopbackEndpoint(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+      && !url.username && !url.password && !url.search && !url.hash;
+  } catch { return false; }
+}
+
+export function validateGoogleMcpHttpConfig(config) {
+  const errors = [];
+  const provider = getGoogleMcpProvider(config?.providerId);
+  if (!provider) errors.push('unknown Google MCP provider');
+  else if (provider.transport !== 'http' || provider.mode !== 'http') errors.push('provider does not use HTTP transport');
+  const endpoint = config?.endpoint ?? provider?.endpoint;
+  if (typeof endpoint !== 'string' || !isLoopbackEndpoint(endpoint)) errors.push('endpoint must be a local HTTP URL on loopback');
+  return { ok: errors.length === 0, errors, providerId: config?.providerId ?? null, endpoint: endpoint ?? null };
+}
+
+async function readMcpHttpResult(response) {
+  if (response.status === 202 || response.status === 204) return null;
+  const body = await response.text();
+  if (!response.ok) throw new Error('MCP HTTP request failed with status ' + response.status);
+  if (!body) return null;
+  const type = response.headers.get('content-type') ?? '';
+  if (type.includes('application/json')) return JSON.parse(body);
+  if (type.includes('text/event-stream')) {
+    const events = body.split(/\r?\n\r?\n/);
+    const payloads = [];
+    for (const event of events) {
+      const data = event.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim()).join('\n');
+      if (data && data !== '[DONE]') payloads.push(JSON.parse(data));
+    }
+    return payloads.at(-1) ?? null;
+  }
+  throw new Error('MCP HTTP response must be JSON or server-sent events');
+}
+
+/** Local-only Streamable HTTP client for MCP Toolbox. */
+export class GoogleMcpHttpClient {
+  #nextId = 1;
+  #sessionId = null;
+  #started = false;
+  #stopped = false;
+  constructor(config = {}, { timeoutMs = 10_000 } = {}) {
+    const checked = validateGoogleMcpHttpConfig(config);
+    if (!checked.ok) throw new TypeError(checked.errors.join('; '));
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 120_000) throw new TypeError('timeoutMs must be 100..120000');
+    this.endpoint = checked.endpoint;
+    this.providerId = config.providerId;
+    this.timeoutMs = timeoutMs;
+  }
+  get status() {
+    return { providerId: this.providerId, transport: 'http', endpoint: this.endpoint,
+      state: this.#stopped ? 'stopped' : this.#started ? 'running' : 'configured',
+      sessionActive: Boolean(this.#sessionId) };
+  }
+  async #send(message) {
+    if (this.#stopped) throw new Error('MCP HTTP client is stopped');
+    const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+    if (this.#sessionId) headers['mcp-session-id'] = this.#sessionId;
+    const response = await fetch(this.endpoint, {
+      method: 'POST', headers, body: JSON.stringify(message),
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    const session = response.headers.get('mcp-session-id');
+    if (session) this.#sessionId = session;
+    const payload = await readMcpHttpResult(response);
+    if (message.id !== undefined) {
+      if (payload?.error) throw new Error(payload.error.message ?? 'MCP HTTP request failed');
+      if (payload?.id !== message.id) throw new Error('MCP HTTP response id mismatch');
+      return payload.result;
+    }
+    return payload;
+  }
+  async start() {
+    if (this.#started) return this.status;
+    if (this.#stopped) throw new Error('MCP HTTP client is stopped and cannot be restarted');
+    await this.#send({ jsonrpc: '2.0', id: this.#nextId++, method: 'initialize',
+      params: { protocolVersion: PROTOCOL_VERSION, capabilities: {},
+        clientInfo: { name: 'HeavenzFire-Google-MCP-Bridge', version: '0.1.0' } } });
+    await this.#send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} });
+    this.#started = true;
+    return this.status;
+  }
+  async listTools() {
+    if (!this.#started || this.#stopped) throw new Error('MCP HTTP client is not running');
+    const id = this.#nextId++;
+    const result = await this.#send({ jsonrpc: '2.0', id, method: 'tools/list', params: {} });
+    if (!Array.isArray(result?.tools)) throw new Error('MCP tools/list response lacks tools[]');
+    return result.tools.map((tool) => ({ name: tool.name, description: tool.description ?? '', inputSchema: tool.inputSchema ?? { type: 'object' } }));
+  }
+  async callTool(name, args = {}) {
+    if (!this.#started || this.#stopped) throw new Error('MCP HTTP client is not running');
+    if (typeof name !== 'string' || !name.trim()) throw new TypeError('tool name required');
+    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new TypeError('tool arguments must be an object');
+    const id = this.#nextId++;
+    return this.#send({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+  }
+  async stop() {
+    this.#stopped = true; this.#sessionId = null; this.#started = false;
+    return this.status;
+  }
+}
+export const createGoogleMcpHttpClient = (config, options) => new GoogleMcpHttpClient(config, options);

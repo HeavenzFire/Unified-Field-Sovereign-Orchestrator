@@ -20,3 +20,4 @@ export {
   warVsHumanitarian, redirectScenarios, recordToLedger, MoneyTrackError,
 } from "./moneytrack.mjs";
 export { createGoogleMcpClient, GoogleMcpStdioClient, validateGoogleMcpRuntimeConfig } from "./google-mcp-runtime.mjs";
+export { createGoogleMcpHttpClient, GoogleMcpHttpClient, validateGoogleMcpHttpConfig } from "./google-mcp-runtime.mjs";

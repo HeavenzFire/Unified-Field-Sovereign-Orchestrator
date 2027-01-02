@@ -16,3 +16,7 @@ The client API is createGoogleMcpClient(config, options), then start(), listTool
 
 ## Verification
 node --test test/google-mcp-runtime.test.mjs starts a real child process fixture and exercises the JSON-RPC lifecycle. This validates the transport adapter, not compatibility with the upstream Firebase MCP release or a real authenticated Google project. Real-provider acceptance remains pending owner-provisioned installation and explicit authorization.
+
+## MCP Toolbox HTTP transport
+
+MCP Toolbox is a separate local HTTP transport, not stdio. The runtime includes createGoogleMcpHttpClient({ providerId: 'mcp-toolbox', endpoint }) with loopback-only URL validation, MCP initialize/session propagation, tools/list and tools/call. It does not launch the Toolbox process, install its package, generate tools.yaml, or supply database credentials. Configure the database source explicitly and use local PostgreSQL first. A real Toolbox acceptance test remains pending until its reviewed package is already installed and an owner-approved tools.yaml exists.
