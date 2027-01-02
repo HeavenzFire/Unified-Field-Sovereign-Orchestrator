@@ -103,9 +103,9 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
     accountTopology: topology,
     async registerAccount({ id, capabilities = [] }, requestId = randomUUID()) {
       const started = new Date().toISOString(), timer = performance.now();
-      const view = { id: id ?? null, capabilities: [...new Set(capabilities)].sort() };
-      if (!id || accounts.has(id)) {
-        const reason = 'principal id missing or duplicate';
+      const validCapabilities = Array.isArray(capabilities) && capabilities.every((x) => typeof x === 'string' && x.length > 0);\n      const view = { id: id ?? null, capabilities: validCapabilities ? [...new Set(capabilities)].sort() : [] };
+      if (!id || accounts.has(id) || !validCapabilities) {
+        const reason = 'principal id missing, duplicate, or invalid capabilities';
         const receipt = await emit({ requestId, kind: 'account.register', accountId: id ?? null, inputHash: sha256(view), outputHash: null,
           startedAt: started, finishedAt: new Date().toISOString(), durationMs: Number((performance.now() - timer).toFixed(3)), outcome: 'denied', errorHash: sha256(reason) });
         return { ok: false, reason, receipt };
@@ -117,11 +117,11 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
         return { ...view, receipt };
       } catch (error) { accounts.delete(id); throw error; }
     },
-    async registerTool({ name, capability, handler, requiredMemoryMb = 0 }, requestId = randomUUID()) {
+    async registerTool({ name, capability, handler, requiredMemoryMb = 0, implementationHash = null }, requestId = randomUUID()) {
       const started = new Date().toISOString(), timer = performance.now();
-      const declaration = { name: name ?? null, capability: capability ?? null, requiredMemoryMb };
+      const codeHash = implementationHash ?? (typeof handler === 'function' ? sha256(handler.toString()) : null);\n      const declaration = { name: name ?? null, capability: capability ?? null, requiredMemoryMb, implementationHash: codeHash };
       const invalid = !name || tools.has(name) || typeof handler !== 'function' || !capability ||
-        !Number.isFinite(requiredMemoryMb) || requiredMemoryMb < 0;
+        !Number.isFinite(requiredMemoryMb) || requiredMemoryMb < 0 || !/^[a-f0-9]{64}$/.test(codeHash ?? '');
       if (invalid) {
         const reason = 'invalid or duplicate tool declaration';
         const receipt = await emit({ requestId, kind: 'tool.register', inputHash: sha256(declaration), outputHash: null,
@@ -176,7 +176,7 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
       if (!tool) return reject('unknown tool');
       if (!accounts.get(accountId).capabilities.has(tool.capability)) return reject('capability denied');
       if (!validLease(accountId, branch, leaseId)) return reject('valid branch lease required');
-      if (!Number.isFinite(cost) || cost <= 0 || budgetUsed + cost > projectBudget) return reject('shared project budget exhausted or invalid');
+      if (!Number.isFinite(cost) || cost <= 0 || budgetUsed + cost > projectBudget) return reject('shared project budget exhausted or invalid');\n      if (requiredMemoryMb !== null && (!Number.isFinite(requiredMemoryMb) || requiredMemoryMb < 0)) return reject('invalid memory request');
       let capacity;
       try { capacity = await capacityProvider(); }
       catch (error) { return reject('capacity provider failed: ' + sha256(String(error?.message ?? error))); }
