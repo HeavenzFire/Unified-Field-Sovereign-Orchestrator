@@ -298,3 +298,30 @@ test('MeshForge launches a real MCP stdio server only for admitted calls and tea
   assert.equal(mesh.activeInstances, 0);
   assert.equal(mesh.verify().ok, true);
 });
+
+
+test('zero capacity denies before spawning any MCP subprocess', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'meshforge-mcp-denied-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const serverPath = fileURLToPath(new URL('../src/sovereign-search-mcp.mjs', import.meta.url));
+  const storePath = fileURLToPath(new URL('../src/sovereign-search-store.mjs', import.meta.url));
+  const serverSource = await readFile(serverPath, 'utf8');
+  const storeSource = await readFile(storePath, 'utf8');
+  const adapter = createStdioMcpTool({ command: process.execPath, args: [serverPath, '--data-dir', dir],
+    cwd: process.cwd(), serverCodeHash: sha256({ serverSource, storeSource }), timeoutMs: 5000 });
+  const mesh = createMeshForge({ capacityProvider: async () => ({
+    freeRamMb: 4096, workerSlots: 0, reserveRamMb: 256, otherSessionActive: false,
+  }) });
+  await mesh.registerAccount({ id: 'local-principal', capabilities: ['read'] }, 'denied-mcp-account');
+  await mesh.registerTool({ name: 'mcp.search', capability: 'read', requiredMemoryMb: 64,
+    implementationHash: adapter.implementationHash, handler: adapter.handler('search_documents') }, 'denied-mcp-tool');
+  await mesh.claimLease({ leaseId: 'denied-mcp-lease', accountId: 'local-principal',
+    branch: 'feat/meshforge-swarm-receipts-idle-gating', paths: ['src/sovereign-search-mcp.mjs'] }, 'denied-mcp-lease-claim');
+  const result = await mesh.runTask({ requestId: 'denied-mcp-call', accountId: 'local-principal',
+    branch: 'feat/meshforge-swarm-receipts-idle-gating', leaseId: 'denied-mcp-lease',
+    toolName: 'mcp.search', input: { query: 'must not start' } });
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /capacity gate/);
+  assert.equal(adapter.activeProcesses, 0);
+  assert.equal(mesh.idleState().idle, true);
+});
