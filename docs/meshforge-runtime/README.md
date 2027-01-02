@@ -43,3 +43,13 @@ node --test test/*.test.mjs
 ```
 
 Tests on this branch must be reported with exact command, exit status, counts, and commit SHA. Do not treat the 100-trial deterministic swarm gate as a substitute for real MCP transport/provider tests.
+
+
+## Recorded evidence
+
+- `verification.jsonl`: one hash-chained test-run receipt (11/11 pass). It explicitly records that the isolated harness was a mirror and was **not byte-identical** to the GitHub blobs; it is not a claim that the branch files were executed verbatim.
+- `zdh-operations.jsonl`: seven hash-chained host observations/control receipts, reconstructed from the local Desktop Commander tool history. The chain verifies locally; its last receipt hash is `5ff2f059b081f3a45ade9ce38ba6d204eed33618c6353709ad3def59ddbfc856`.
+- The SeatPipeline task-disable command terminated its own control shell (exit `4294967295`); a separate follow-up verified the task is Disabled, the backup exists, and no owned SeatPipeline processes remain. The action record is marked `partial` and the verification is separate.
+- The host samples are before/after cleanup, not a controlled idle-versus-active benchmark. They show fewer processes, but free RAM fell from 595.5 MB to 419.1 MB across the sample window. Do not claim a RAM improvement from this change.
+- At the orchestrator sample, available memory was 373,080,064 bytes against a 536,870,912-byte reserve; estimated worker slots = 0, effective workers = 0, active workers = 0, active runs = 0. The capacity gate correctly remains closed.
+- The MCP, PeerLink, Routes, and Canopy shared stack was left running because the other GPT session may depend on it. No extra worker was started.
