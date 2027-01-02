@@ -1,0 +1,72 @@
+// Dual-provider browsing: local MCP first, TinyFish second, one active browser task.
+// TinyFish calls are opt-in because provider MCP usage is billable.
+import { createHash } from 'node:crypto';
+
+const sha256 = (s) => createHash('sha256').update(s).digest('hex');
+const required = ['search', 'fetch', 'citations', 'independentVerify', 'receipts'];
+
+export function createBrowseRouter({ ownMcp, tinyfish, muse, allowTinyFish = false, maxTabs = 1 } = {}) {
+  if (!ownMcp || !muse) throw new Error('ownMcp and independent Muse verifier are required');
+  if (maxTabs !== 1) throw new Error('browse router is hard-limited to one tab');
+  let active = false;
+  let sequence = 0;
+  const receipts = [];
+
+  async function run(task) {
+    if (active) throw new Error('BROWSE_BUSY: one-tab limit');
+    if (!task || typeof task.query !== 'string' || !task.query.trim()) throw new Error('query required');
+    active = true;
+    const started = Date.now();
+    try {
+      const own = await ownMcp.search({ query: task.query, maxResults: task.maxResults ?? 5 });
+      let secondary = null;
+      if (allowTinyFish && tinyfish) {
+        // Search is a single MCP tool call; no async run/polling and no browser actions.
+        secondary = await tinyfish.callTool('search', { query: task.query, purpose: 'independent source cross-check' });
+      }
+      const candidates = [own, ...(secondary ? [secondary] : [])];
+      const urls = [...new Set(candidates.flatMap((r) => Array.isArray(r?.results) ? r.results.map((x) => x.url).filter((u) => typeof u === 'string' && /^https?:\/\//.test(u)) : []))];
+      const fetched = [];
+      for (const url of urls.slice(0, task.maxPages ?? 5)) {
+        // Keep exactly one tab active: fetches are strictly sequential.
+        const page = await ownMcp.fetch({ url, maxChars: task.maxChars ?? 12000 });
+        fetched.push({ url, title: page?.title ?? '', text: page?.text ?? page?.content ?? '' });
+      }
+      const evidence = fetched.filter((p) => p.text.length > 0);
+      const verdict = await muse.verify({ query: task.query, searchResults: candidates, pages: evidence });
+      const capabilities = {
+        search: candidates.length > 0,
+        fetch: evidence.length > 0,
+        citations: evidence.every((p) => /^https?:\/\//.test(p.url)),
+        independentVerify: verdict?.independent === true && ['+1', '0', '-1'].includes(verdict?.verdict),
+        receipts: true,
+      };
+      const missing = required.filter((k) => !capabilities[k]);
+      const record = {
+        schema: 'heavenzfire.browse-receipt.v1',
+        seq: ++sequence,
+        queryHash: sha256(task.query),
+        providers: ['ownMCP', ...(secondary ? ['TinyFish'] : [])],
+        pages: evidence.map((p) => ({ url: p.url, contentHash: sha256(p.text) })),
+        museVerdict: verdict?.verdict ?? '0',
+        capabilities,
+        missing,
+        status: missing.length ? 'ABSTAIN' : 'VERIFIED',
+        startedAt: new Date(started).toISOString(),
+        completedAt: new Date().toISOString(),
+      };
+      record.receipt = sha256(JSON.stringify(record));
+      receipts.push(Object.freeze(record));
+      return { status: record.status, evidence, verdict: verdict ?? { verdict: '0', reason: 'Muse unavailable' }, receipt: record };
+    } finally {
+      active = false;
+    }
+  }
+
+  return Object.freeze({
+    run,
+    get activeTabs() { return active ? 1 : 0; },
+    get receipts() { return [...receipts]; },
+    get capabilities() { return [...required]; },
+  });
+}
