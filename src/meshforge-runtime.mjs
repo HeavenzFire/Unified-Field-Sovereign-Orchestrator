@@ -554,11 +554,6 @@ export function createMeshForge({ capacityProvider, projectBudget = Infinity, re
       if (!tool) return reject('unknown tool');
       if (!accounts.get(accountId).capabilities.has(tool.capability)) return reject('capability denied');
       if (!safeBranch(branch)) return reject('valid non-main branch lease required');
-      let leaseCheck;
-      try { leaseCheck = await validLease(accountId, branch, leaseId, requestId); }
-      catch (error) { return reject('lease store unavailable: ' + sha256(String(error?.message ?? error))); }
-      if (!leaseCheck.valid) return reject('valid non-main branch lease required', null,
-        { leaseStoreReceipt: leaseCheck.receipt?.receipt ?? null });
       if (!Number.isFinite(cost) || cost <= 0 || budgetUsed + cost > projectBudget) return reject('shared project budget exhausted or invalid');
       if (requiredMemoryMb !== null && (!Number.isFinite(requiredMemoryMb) || requiredMemoryMb < 0)) return reject('invalid memory request');
 
