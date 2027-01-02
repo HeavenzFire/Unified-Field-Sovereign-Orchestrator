@@ -446,7 +446,7 @@ test('one-shot Streamable HTTP MCP tool is called through MeshForge and leaves n
     res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
   const endpoint = 'http://127.0.0.1:' + server.address().port + '/mcp';
   const adapter = createHttpMcpTool({ endpoint, serverCodeHash: sha256('mock-mcp-server-source-v1'), timeoutMs: 2000 });
   const { mesh } = await setup();
@@ -458,7 +458,7 @@ test('one-shot Streamable HTTP MCP tool is called through MeshForge and leaves n
   assert.equal(result.ok, true);
   assert.deepEqual(JSON.parse(result.output.content[0].text), { query: 'meshforge receipts', requestId: 'http-mcp-end-to-end' });
   assert.deepEqual(calls.map((x) => x.method), ['initialize', 'tools/list', 'notifications/initialized', 'tools/call']);
-  assert.ok(calls.filter((x) => x.requestId).every((x) => x.session === 'meshforge-test-session'));
+  assert.ok(calls.filter((x) => x.method !== 'initialize').every((x) => x.session === 'meshforge-test-session'));
   assert.equal(closedSession, true);
   assert.equal(adapter.activeRequests, 0);
   assert.equal(mesh.activeInstances, 0);
