@@ -3,6 +3,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { isAbsolute } from 'node:path';
 import { unifyEngines } from './swarm.mjs';
 
 export function canonical(value) {
@@ -39,6 +42,92 @@ export const anchorOf = (records) => {
   const v = verifyReceiptChain(records);
   return v.ok ? { length: v.length, head: v.head } : null;
 };
+
+
+// One-shot local MCP stdio adapter. The child exists only for an admitted tool call.
+export function createStdioMcpTool({ command, args = [], cwd, serverCodeHash, timeoutMs = 10000 } = {}) {
+  if (typeof command !== 'string' || !isAbsolute(command) || !Array.isArray(args) ||
+      args.some((arg) => typeof arg !== 'string') || typeof cwd !== 'string' || !isAbsolute(cwd) ||
+      !/^[a-f0-9]{64}$/.test(serverCodeHash ?? '') || !Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 60000) {
+    throw new TypeError('MCP stdio adapter requires absolute executable/cwd, string args, server SHA-256 and bounded timeout');
+  }
+  const implementationHash = sha256({ transport: 'stdio', command, args, cwd, serverCodeHash, timeoutMs });
+  let activeProcesses = 0;
+  return {
+    implementationHash,
+    get activeProcesses() { return activeProcesses; },
+    handler(toolName) {
+      if (typeof toolName !== 'string' || !toolName.trim()) throw new TypeError('MCP tool name required');
+      return async (input) => {
+        const child = spawn(command, args, {
+          cwd, shell: false, windowsHide: true,
+          env: Object.fromEntries(['PATH', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP'].filter((key) => process.env[key]).map((key) => [key, process.env[key]])),
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        activeProcesses++;
+        const reader = createInterface({ input: child.stdout, crlfDelay: Infinity });
+        const pending = new Map();
+        let nextId = 1, stderr = '', exited = false;
+        const failPending = (error) => {
+          for (const entry of pending.values()) { clearTimeout(entry.timer); entry.reject(error); }
+          pending.clear();
+        };
+        reader.on('line', (line) => {
+          let message;
+          try { message = JSON.parse(line); }
+          catch { failPending(new Error('MCP stdio emitted invalid JSON')); return; }
+          if (!pending.has(message.id)) return;
+          const entry = pending.get(message.id);
+          pending.delete(message.id);
+          clearTimeout(entry.timer);
+          if (message.error) entry.reject(new Error('MCP JSON-RPC error ' + message.error.code));
+          else entry.resolve(message.result);
+        });
+        child.stderr.on('data', (chunk) => { stderr = (stderr + chunk.toString()).slice(-2048); });
+        child.on('error', (error) => failPending(new Error('MCP process spawn failed: ' + sha256(String(error?.message ?? error)))));
+        child.on('exit', (code, signal) => {
+          exited = true;
+          failPending(new Error('MCP process exited before response: ' + String(code) + '/' + String(signal)));
+        });
+        const request = (method, params) => new Promise((resolve, reject) => {
+          if (exited || child.stdin.destroyed) { reject(new Error('MCP process is not writable')); return; }
+          const id = nextId++;
+          const timer = setTimeout(() => { pending.delete(id); reject(new Error('MCP request timed out')); }, timeoutMs);
+          pending.set(id, { resolve, reject, timer });
+          child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n', (error) => {
+            if (!error) return;
+            const entry = pending.get(id);
+            if (entry) { pending.delete(id); clearTimeout(entry.timer); entry.reject(error); }
+          });
+        });
+        try {
+          const initialized = await request('initialize', {
+            protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'meshforge', version: '0.1.0' },
+          });
+          if (initialized?.protocolVersion !== '2024-11-05' || initialized?.capabilities === undefined) {
+            throw new Error('MCP initialize response failed protocol validation');
+          }
+          child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+          const result = await request('tools/call', { name: toolName, arguments: input ?? {} });
+          if (!result || result.isError) throw new Error('MCP tool returned an error');
+          return result;
+        } finally {
+          reader.close();
+          if (!exited) {
+            child.stdin.end();
+            await new Promise((resolve) => {
+              const onExit = () => { clearTimeout(termTimer); clearTimeout(killTimer); resolve(); };
+              child.once('exit', onExit);
+              const termTimer = setTimeout(() => { if (!exited) child.kill(); }, 250);
+              const killTimer = setTimeout(() => { if (!exited) child.kill('SIGKILL'); }, 1000);
+            });
+          }
+          activeProcesses--;
+        }
+      };
+    },
+  };
+}
 
 // Durable append sink: one runtime writer; each JSONL record is fsynced before acknowledgement.
 export function createJsonlSink(path) {
