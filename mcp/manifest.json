@@ -1,0 +1,35 @@
+{
+  "name": "unified-field",
+  "version": "0.1.0",
+  "branch": "feat/mcp-bridge-silos",
+  "transport": "stdio",
+  "routing": { "via": "mcp-bridge", "bridgeOnly": true, "unseen": "ESCALATE", "impossibleAbility": "refuse+nearest+escalation" },
+  "$defs": {
+    "receipt": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "toolInput": { "type": "object", "required": ["via"], "properties": { "via": { "const": "mcp-bridge" }, "drift": { "type": "number", "minimum": 0 }, "chi": { "type": "number", "minimum": 0 }, "weights": { "type": "array", "items": { "type": "number", "minimum": 0 } }, "payload": {} } },
+    "toolOutput": { "type": "object", "required": ["receipt"], "properties": { "receipt": { "$ref": "#/$defs/receipt" }, "decision": { "type": ["string", "null"] }, "escalate": { "type": "boolean" } } }
+  },
+  "tools": [
+    { "name": "identity.identify", "silo": "identity", "ability": "identify", "quota": 100 },
+    { "name": "identity.attest", "silo": "identity", "ability": "attest", "quota": 100 },
+    { "name": "memory.recall", "silo": "memory", "ability": "recall", "quota": 200 },
+    { "name": "memory.store", "silo": "memory", "ability": "store", "quota": 100 },
+    { "name": "reasoning.infer", "silo": "reasoning", "ability": "infer", "quota": 200 },
+    { "name": "reasoning.verify", "silo": "reasoning", "ability": "verify", "quota": 200 },
+    { "name": "planning.plan", "silo": "planning", "ability": "plan", "quota": 100 },
+    { "name": "planning.sequence", "silo": "planning", "ability": "sequence", "quota": 100 },
+    { "name": "tools.invoke", "silo": "tools", "ability": "invoke", "quota": 50 },
+    { "name": "tools.inspect", "silo": "tools", "ability": "inspect", "quota": 200 },
+    { "name": "perception.observe", "silo": "perception", "ability": "observe", "quota": 200 },
+    { "name": "perception.classify", "silo": "perception", "ability": "classify", "quota": 200 },
+    { "name": "action.execute", "silo": "action", "ability": "execute", "quota": 50 },
+    { "name": "action.report", "silo": "action", "ability": "report", "quota": 200 },
+    { "name": "safety.guard", "silo": "safety", "ability": "guard", "quota": 200 },
+    { "name": "safety.veto", "silo": "safety", "ability": "veto", "quota": 200 },
+    { "name": "learning.adapt", "silo": "learning", "ability": "adapt", "quota": 50 },
+    { "name": "learning.distill", "silo": "learning", "ability": "distill", "quota": 50 },
+    { "name": "mcp-bridge.route", "silo": "mcp-bridge", "ability": "route", "quota": 500 },
+    { "name": "mcp-bridge.audit", "silo": "mcp-bridge", "ability": "audit", "quota": 500 },
+    { "name": "mcp-bridge.handoff", "silo": "mcp-bridge", "ability": "handoff", "quota": 500 }
+  ]
+}

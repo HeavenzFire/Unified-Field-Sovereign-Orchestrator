@@ -1,0 +1,42 @@
+name: mcp-bridge-silos
+on:
+  push:
+    branches: [feat/mcp-bridge-silos]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  silos:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: branch != main (head ref on PRs)
+        run: test "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}" != main
+      - name: capture tested source identity
+        id: source
+        shell: bash
+        env:
+          SOURCE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          tested_sha="$(git rev-parse HEAD)"
+          test -n "$branch"
+          test "$branch" != main
+          test -n "$tested_sha"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "sha=$tested_sha" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$SOURCE_HEAD_SHA" >> "$GITHUB_OUTPUT"
+      - name: full Node test suite (includes Google zero-capital policy tests)
+        run: node --test test/*.test.mjs
+      - name: compound receipts + 100gates + JSONL + dataset
+        env:
+          SOURCE_BRANCH: ${{ steps.source.outputs.branch }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          SOURCE_HEAD_SHA: ${{ steps.source.outputs.head_sha }}
+        run: |
+          node --input-type=module -e "import { makeReceipt, verifyReceipt } from './src/mcp-bridge-silos.mjs'; import { gate100 } from './src/swarm.mjs'; import { ecosystemGate100 } from './src/ecosystem.mjs'; import { validateManifest, manifestHash, permissionsHash } from './src/mcp-manifest.mjs'; import { sealJsonlWithAnchor, verifyJsonl, generatePairs, validatePairs, datasetHash } from './src/receipt-jsonl.mjs'; const swarmGate = gate100(42); const ecoGate = ecosystemGate100(7); const pairs = generatePairs(100); const dv = validatePairs(pairs); const sealed = sealJsonlWithAnchor([{ layer: 'silos', tests: 28 }, { layer: 'swarm', gate: swarmGate }, { layer: 'ecosystem', gate: ecoGate }, { layer: 'mcp', tools: 21, manifestHash, permissionsHash, datasetHash: datasetHash(pairs) }]); const jsonl = sealed.text; const jv = verifyJsonl(jsonl, sealed.anchor); const r4 = makeReceipt({ spec: 'Psi_ecosystem;MCP manifest/permissions;JSONL;dataset;100gate;branch!=main;quota lawful', branch: process.env.SOURCE_BRANCH, commit: process.env.SOURCE_SHA, headCommit: process.env.SOURCE_HEAD_SHA, manifestHash, permissionsHash, datasetHash: datasetHash(pairs), jsonlHead: jv.head, swarmGate, ecoGate }); console.log(jsonl); console.log(JSON.stringify(r4)); if (!validateManifest().ok || !dv.ok || !jv.ok || !verifyReceipt(r4) || !swarmGate.gate || !ecoGate.gate) process.exit(1);"

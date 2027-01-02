@@ -19,3 +19,8 @@ export {
   normalizeSubAgencyTotals, mergeRecipientsByName, concentration,
   warVsHumanitarian, redirectScenarios, recordToLedger, MoneyTrackError,
 } from "./moneytrack.mjs";
+export { createGoogleMcpClient, GoogleMcpStdioClient, validateGoogleMcpRuntimeConfig } from "./google-mcp-runtime.mjs";
+export { createGoogleMcpHttpClient, GoogleMcpHttpClient, validateGoogleMcpHttpConfig } from "./google-mcp-runtime.mjs";
+export { SovereignSearchStore, verifySovereignReceipts } from "./sovereign-search-store.mjs";
+export { createSovereignSearchServer } from "./sovereign-search-mcp.mjs";
+export { getMcpProvider, listMcpProviders, buildLocalSovereignSearchConfig } from "./mcp-providers.mjs";
