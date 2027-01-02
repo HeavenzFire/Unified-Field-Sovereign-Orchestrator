@@ -1,7 +1,7 @@
 {
   "name": "unified-field",
   "version": "0.1.0",
-  "branch": "feat/mcp-bridge-silos",
+  "branch": "feat/browse-dual-provider-20270102",
   "transport": "stdio",
   "routing": {
     "via": "mcp-bridge",
